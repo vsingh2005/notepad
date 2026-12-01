@@ -794,20 +794,24 @@
       // Active peers avatar pills
       renderPeerAvatars(peers);
       renderPopoverPeers(peers, count);
+    };
 
-      // P2P Direct Attachments online status badge
+    // Media banner: only devices paired with "Connect a device" can exchange files,
+    // so it counts the private channel, not everyone on the site.
+    const renderPairedBadge = (count) => {
       const p2pBadgeText = document.getElementById('p2p-badge-text');
       const p2pDot = document.getElementById('p2p-dot');
-      if (p2pBadgeText && p2pDot) {
-        if (count >= 2) {
-          p2pDot.className = 'p2p-dot ready';
-          p2pBadgeText.textContent = `${count} devices ready for P2P`;
-        } else {
-          p2pDot.className = 'p2p-dot';
-          p2pBadgeText.textContent = 'Waiting for 2nd device...';
-        }
+      if (!p2pBadgeText || !p2pDot) return;
+      if (count >= 2) {
+        p2pDot.className = 'p2p-dot ready';
+        p2pBadgeText.textContent = `${count} paired devices online`;
+      } else {
+        p2pDot.className = 'p2p-dot';
+        p2pBadgeText.textContent = 'Waiting for a paired device…';
       }
     };
+    sync.onPairedPeersUpdate = renderPairedBadge;
+    renderPairedBadge(sync.getPairedPeerCount());
 
     // 5. Remote Cursors
     sync.onRemoteCursorsUpdate = (cursors) => {
@@ -2122,9 +2126,9 @@
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
 
-    const peerCount = (window.syncEngine && window.syncEngine.getOnlinePeerCount) ? window.syncEngine.getOnlinePeerCount() : 1;
+    const peerCount = (window.syncEngine && window.syncEngine.getPairedPeerCount) ? window.syncEngine.getPairedPeerCount() : 1;
     if (peerCount < 2) {
-      showToast('Notice: At least 2 devices must have the site open in Attachments to stream large files.');
+      showToast('Saved here. It will send once a paired device opens Media.');
     }
 
     for (const rawFile of files) {
@@ -2408,9 +2412,9 @@
   async function downloadAttachment(item, previewUrl) {
     if (!item.blob) {
       item.autoDownloadWhenReady = true;
-      const peerCount = (window.syncEngine && window.syncEngine.getOnlinePeerCount) ? window.syncEngine.getOnlinePeerCount() : 1;
+      const peerCount = (window.syncEngine && window.syncEngine.getPairedPeerCount) ? window.syncEngine.getPairedPeerCount() : 1;
       if (peerCount < 2) {
-        showToast(`Waiting for peer: At least 2 devices must have the site open in Attachments to stream "${item.name}".`);
+        showToast(`"${item.name}" is on another device. Open Media on that paired device to download it.`);
       } else {
         showToast(`Syncing "${item.name}" from your peer device... Download will start as soon as it arrives.`);
       }

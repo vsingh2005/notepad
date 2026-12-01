@@ -79,6 +79,12 @@ class SyncEngine {
     this.dataChannels = new Map(); // peerId -> RTCDataChannel
     this.p2pIncomingTransfers = new Map(); // attachmentId -> { ... }
     this.onlinePeerCount = 1;
+    // Devices heard on the private (paired) channel: deviceId -> last heartbeat time.
+    // Only these can actually exchange media, unlike the site-wide presence list.
+    this.pairedPeers = new Map();
+    this.pairedPresenceTimer = null;
+    this.lastPairedCount = 1;
+    this.onPairedPeersUpdate = null; // (count incl. this device)
     this.rtcConfig = {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -641,13 +647,15 @@ class SyncEngine {
           `${this.topicPrefix}/attachments/chunk/${this.deviceId}/+`,
           `${this.topicPrefix}/attachments/missing/${this.deviceId}`,
           `${this.topicPrefix}/attachments/missing/any`,
-          `${this.topicPrefix}/webrtc/signal/${this.deviceId}`
+          `${this.topicPrefix}/webrtc/signal/${this.deviceId}`,
+          `${this.topicPrefix}/presence`
         ];
 
         this.client.subscribe(topics, { qos: 1 }, (err) => {
           if (!err) {
             // Send initial awareness
             this.broadcastAwareness();
+            this.startPairedPresence();
             // Automatically request any missing attachment binaries from online peers
             setTimeout(() => this.requestMissingAttachments(), 600);
           }
@@ -740,6 +748,8 @@ class SyncEngine {
         this.handleMissingChunksRequest(msg);
       } else if (topic === `${this.topicPrefix}/webrtc/signal/${this.deviceId}`) {
         this.handleWebRTCSignal(msg);
+      } else if (topic === `${this.topicPrefix}/presence`) {
+        this.handlePairedPresence(msg);
       }
     } catch (e) {
       console.warn('[SyncEngine] Parse incoming error:', e);
@@ -1575,6 +1585,54 @@ class SyncEngine {
 
   getOnlinePeerCount() {
     return this.onlinePeerCount || 1;
+  }
+
+  // ==========================================
+  // Paired-device presence (private channel only)
+  // ==========================================
+
+  startPairedPresence() {
+    this.sendPairedPresence();
+    if (this.pairedPresenceTimer) return;
+    this.pairedPresenceTimer = setInterval(() => {
+      this.sendPairedPresence();
+      this.notifyPairedPeers(); // also drops devices that went quiet
+    }, 10000);
+    window.addEventListener('pagehide', () => this.sendPairedPresence(true));
+  }
+
+  sendPairedPresence(leaving = false) {
+    if (!this.client || !this.isConnected) return;
+    try {
+      this.securePublish(`${this.topicPrefix}/presence`, { senderId: this.deviceId, leaving }, { qos: 0 });
+    } catch (e) {}
+  }
+
+  handlePairedPresence(msg) {
+    if (!msg || !msg.senderId) return;
+    if (msg.leaving) {
+      this.pairedPeers.delete(msg.senderId);
+    } else {
+      const isNew = !this.pairedPeers.has(msg.senderId);
+      this.pairedPeers.set(msg.senderId, Date.now());
+      if (isNew) this.sendPairedPresence(); // answer right away so both sides update quickly
+    }
+    this.notifyPairedPeers();
+  }
+
+  getPairedPeerCount() {
+    const now = Date.now();
+    for (const [id, seen] of this.pairedPeers) {
+      if (now - seen > 25000) this.pairedPeers.delete(id);
+    }
+    return 1 + this.pairedPeers.size;
+  }
+
+  notifyPairedPeers() {
+    const count = this.getPairedPeerCount();
+    if (count === this.lastPairedCount) return;
+    this.lastPairedCount = count;
+    if (this.onPairedPeersUpdate) this.onPairedPeersUpdate(count);
   }
 
   // ==========================================
