@@ -3998,6 +3998,9 @@ body.view-attachments .attachments-view {
     padding: 16px 20px;
     gap: 18px;
     align-items: stretch;
+    /* The middle panel caps at 900px; center the three panels as a group so the
+       leftover width is split evenly instead of piling up on the right. */
+    justify-content: center;
     box-sizing: border-box;
     margin: 0 auto;
   }
