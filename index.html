@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Isometra:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=2.8.0">
+  <link rel="stylesheet" href="css/style.css?v=2.9.0">
 </head>
-<body class="view-split" data-ruling="translucent">
+<body class="view-links" data-ruling="translucent">
 
   <!-- Animated Living Nature Background Canvas -->
   <canvas id="nature-canvas" class="nature-canvas"></canvas>
@@ -217,10 +217,42 @@
 
       <!-- View 1: Interactive Link Cards View -->
       <div class="link-list-view" id="link-list-view">
+      <!-- Paste bar: the primary action, pinned to the top of the links view -->
+      <section class="quick-paste-container" id="quick-paste-container">
+        <div class="quick-paste-box">
+          <div class="quick-paste-input-wrap">
+            <span class="paste-input-icon">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+            </span>
+            <input 
+              type="text" 
+              id="quick-paste-input" 
+              class="quick-paste-input" 
+              placeholder="Paste a link to save it…" 
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="paste-box-actions">
+            <button class="btn" id="btn-paste-clipboard" title="Paste directly from your clipboard">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>
+              <span class="btn-text-full">Paste</span>
+            </button>
+            <button class="btn btn-primary" id="btn-add-link">
+              <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              <span>Add</span>
+            </button>
+          </div>
+        </div>
+        <div class="quick-paste-hint">
+          <span class="quick-paste-sync-desc">Shows up instantly on your connected devices</span>
+          <span class="quick-paste-shortcut-desc"><kbd class="kbd-shortcut">/</kbd> focus &bull; <kbd class="kbd-shortcut">Ctrl+V</kbd> paste</span>
+        </div>
+      </section>
         <div class="link-list-header">
           <div class="link-header-top-row">
             <div class="link-list-title">
-              <span>Pasted Links</span>
+              <span>Your Links</span>
               <span id="link-list-title-count"></span>
             </div>
             
@@ -496,64 +528,31 @@
     <div class="sidebar-section-title">Views</div>
     <nav class="main-tabs-container">
       <div class="notebook-tabs-group" role="tablist" aria-label="Notepad Views">
-        <button class="notebook-tab-btn" id="tab-links" type="button" role="tab" aria-selected="false">
+        <button class="notebook-tab-btn active" id="tab-links" type="button" role="tab" aria-selected="true">
           <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
-          <span class="tab-label-full">Link Collector</span>
+          <span class="tab-label-full">Links</span>
           <span class="tab-label-short">Links</span>
           <span class="tab-badge" id="link-count-badge">0</span>
         </button>
         <button class="notebook-tab-btn" id="tab-notepad" type="button" role="tab" aria-selected="false">
           <svg class="icon" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-          <span class="tab-label-full">Blank Notepad</span>
+          <span class="tab-label-full">Notes</span>
           <span class="tab-label-short">Notes</span>
-        </button>
-        <button class="notebook-tab-btn active" id="tab-split" type="button" role="tab" aria-selected="true">
-          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
-          <span class="tab-label-full">Side-by-Side</span>
-          <span class="tab-label-short">Split</span>
         </button>
         <button class="notebook-tab-btn" id="tab-attachments" type="button" role="tab" aria-selected="false">
           <svg class="icon" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
-          <span class="tab-label-full">Attachments</span>
+          <span class="tab-label-full">Media</span>
           <span class="tab-label-short">Media</span>
           <span class="tab-badge" id="attachment-count-badge">0</span>
+        </button>
+        <button class="notebook-tab-btn" id="tab-split" type="button" role="tab" aria-selected="false">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+          <span class="tab-label-full">Links + Notes</span>
+          <span class="tab-label-short">Split</span>
         </button>
       </div>
     </nav>
 
-    <!-- Quick Paste Link Tray (Visible across views on desktop) -->
-    <section class="quick-paste-container" id="quick-paste-container">
-      <div class="sidebar-section-title">Quick Add Link</div>
-      <div class="quick-paste-box">
-        <div class="quick-paste-input-wrap">
-          <span class="paste-input-icon">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
-          </span>
-          <input 
-            type="text" 
-            id="quick-paste-input" 
-            class="quick-paste-input" 
-            placeholder="Paste URL or link here..." 
-            autocomplete="off"
-            spellcheck="false"
-          />
-        </div>
-        <div class="paste-box-actions">
-          <button class="btn" id="btn-paste-clipboard" title="Paste directly from your clipboard">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>
-            <span class="btn-text-full">Paste</span>
-          </button>
-          <button class="btn btn-primary" id="btn-add-link">
-            <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span>Add</span>
-          </button>
-        </div>
-      </div>
-      <div class="quick-paste-hint">
-        <span class="quick-paste-sync-desc">Shows up instantly on your connected devices</span>
-        <span class="quick-paste-shortcut-desc"><kbd class="kbd-shortcut">/</kbd> focus &bull; <kbd class="kbd-shortcut">Ctrl+V</kbd> paste</span>
-      </div>
-    </section>
   </aside>
   </div>
 
@@ -677,10 +676,10 @@
         </button>
       </div>
       <div class="shortcuts-list">
-        <div class="shortcut-item"><span class="shortcut-desc">Switch to Link Collector</span><kbd>Ctrl / Cmd + 1</kbd></div>
-        <div class="shortcut-item"><span class="shortcut-desc">Switch to Blank Notepad</span><kbd>Ctrl / Cmd + 2</kbd></div>
-        <div class="shortcut-item"><span class="shortcut-desc">Switch to Side-by-Side</span><kbd>Ctrl / Cmd + 3</kbd></div>
-        <div class="shortcut-item"><span class="shortcut-desc">Switch to Attachments</span><kbd>Ctrl / Cmd + 4</kbd></div>
+        <div class="shortcut-item"><span class="shortcut-desc">Links</span><kbd>Ctrl / Cmd + 1</kbd></div>
+        <div class="shortcut-item"><span class="shortcut-desc">Notes</span><kbd>Ctrl / Cmd + 2</kbd></div>
+        <div class="shortcut-item"><span class="shortcut-desc">Media</span><kbd>Ctrl / Cmd + 3</kbd></div>
+        <div class="shortcut-item"><span class="shortcut-desc">Links + Notes</span><kbd>Ctrl / Cmd + 4</kbd></div>
         <div class="shortcut-item"><span class="shortcut-desc">Focus Link Paste Input</span><kbd>/</kbd></div>
         <div class="shortcut-item"><span class="shortcut-desc">Paste Link from Anywhere</span><kbd>Ctrl / Cmd + V</kbd></div>
         <div class="shortcut-item"><span class="shortcut-desc">Toggle Markdown Preview</span><kbd>Ctrl / Cmd + M</kbd></div>
@@ -746,14 +745,14 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- Core sync bundle; ZIP and QRCode engines load on demand -->
-  <script defer src="js/sync-bundle.js?v=2.8.0"></script>
+  <script defer src="js/sync-bundle.js?v=2.9.0"></script>
   <!-- WebCrypto Public-Key Identity & Cached Login Manager -->
-  <script defer src="js/auth-identity.js?v=2.8.0"></script>
+  <script defer src="js/auth-identity.js?v=2.9.0"></script>
   <!-- Animated Nature Ambience Engine -->
-  <script defer src="js/nature.js?v=2.8.0"></script>
+  <script defer src="js/nature.js?v=2.9.0"></script>
   <!-- Real-Time Sync Engine -->
-  <script defer src="js/sync.js?v=2.8.0"></script>
+  <script defer src="js/sync.js?v=2.9.0"></script>
   <!-- UI Controller -->
-  <script defer src="js/app.js?v=2.8.0"></script>
+  <script defer src="js/app.js?v=2.9.0"></script>
 </body>
 </html>

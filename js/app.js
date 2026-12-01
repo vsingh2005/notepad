@@ -580,7 +580,15 @@
     updateLocalCaretColor();
 
     // View mode default
-    const savedView = localStorage.getItem('ringo_view_mode') || 'split';
+    // Links are the main feature, so everyone starts on the Links view. One-time
+    // reset for people whose saved view predates the links-first layout.
+    try {
+      if (!localStorage.getItem('ringo_layout_v2')) {
+        localStorage.setItem('ringo_layout_v2', '1');
+        localStorage.removeItem('ringo_view_mode');
+      }
+    } catch (e) {}
+    const savedView = localStorage.getItem('ringo_view_mode') || 'links';
     switchView(savedView);
 
     // Initial Ambience button active class state
@@ -3424,8 +3432,8 @@
         e.preventDefault();
         if (e.key === '1') switchView('links');
         else if (e.key === '2') switchView('notepad');
-        else if (e.key === '3') switchView('split');
-        else if (e.key === '4') switchView('attachments');
+        else if (e.key === '3') switchView('attachments');
+        else if (e.key === '4') switchView('split');
       }
 
       // Cmd/Ctrl + M toggles Markdown
@@ -3536,7 +3544,7 @@
 
   function switchView(mode) {
     if (!['notepad', 'links', 'split', 'attachments'].includes(mode)) {
-      mode = 'split';
+      mode = 'links';
     }
 
     window.natureAmbience?.pauseForInteraction();

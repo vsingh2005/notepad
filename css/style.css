@@ -5218,3 +5218,82 @@ html body #paper-textarea {
   .link-details { min-width: 0; overflow: hidden; }
   .link-card .card-drag-handle { position: absolute; left: 3px; top: 10px; }
 }
+
+/* ==========================================================================
+   Links-first layout: the paste bar leads the main panel and is the first
+   thing your eye lands on. Notes come second, media third.
+   ========================================================================== */
+#link-list-view > .quick-paste-container {
+  max-width: none;
+  width: 100%;
+  padding: 0;
+  margin: 0 0 18px;
+  box-sizing: border-box;
+}
+
+#link-list-view > .quick-paste-container .quick-paste-box {
+  padding: 10px 10px 10px 18px;
+  border-width: 2px;
+  border-color: var(--primary);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 0 0 4px var(--primary-light, rgba(45, 138, 94, 0.12)), var(--shadow-paper);
+  flex-wrap: nowrap;
+}
+
+#link-list-view > .quick-paste-container .quick-paste-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#link-list-view > .quick-paste-container .quick-paste-input {
+  font-size: 18px !important;
+  font-weight: 500;
+  padding: 10px 0;
+  width: 100%;
+}
+
+#link-list-view > .quick-paste-container .paste-box-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#link-list-view > .quick-paste-container .paste-box-actions .btn {
+  padding: 10px 18px;
+  font-size: 14px;
+}
+
+#link-list-view > .quick-paste-container .quick-paste-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+#link-list-view .link-list-title { font-size: 1.15em; }
+
+/* Links + Notes view: links get the larger share of the space */
+body.view-split .paper-sheet {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) !important;
+}
+@media (max-width: 840px) {
+  body.view-split .paper-sheet { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
+@media (max-width: 600px) {
+  #link-list-view > .quick-paste-container .quick-paste-box { flex-wrap: wrap; padding: 8px 8px 8px 14px; }
+  #link-list-view > .quick-paste-container .paste-box-actions { width: 100%; }
+  #link-list-view > .quick-paste-container .paste-box-actions .btn { flex: 1; justify-content: center; }
+  #link-list-view > .quick-paste-container .quick-paste-shortcut-desc { display: none; }
+}
+#link-list-view > .quick-paste-container #btn-add-link {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
