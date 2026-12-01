@@ -17,9 +17,16 @@ class SyncEngine {
     this.deviceName = this.deviceInfo.name;
     this.deviceColor = this.deviceInfo.color;
 
-    // Room configuration (default global accessible room, or custom room via #room=xxx)
+    // Room configuration. Every device gets its own private room by default; the
+    // room ID lives in the URL fragment (#room=...), which browsers never send to a
+    // server, and doubles as the secret that encrypts all traffic for that room.
+    this.isNewPrivateRoom = false;
     this.roomName = this.detectRoomName();
-    this.topicPrefix = `ringo/v4/${this.roomName}`;
+    this.topicPrefix = null; // set once the room key has been derived
+    this.roomKey = null;
+    this._rxChain = Promise.resolve();
+    this._txChain = Promise.resolve();
+    this.roomReady = this.initRoomCrypto();
 
     // Broker endpoints
     this.currentBrokerIndex = 0;
@@ -40,6 +47,9 @@ class SyncEngine {
     this.yLinks = this.doc.getArray('links');
     this.yPagesMeta = this.doc.getArray('notes_pages_meta');
     this.yNotesPages = this.doc.getMap('notes_pages');
+    // Ciphertext for passkey-protected pages: pageId -> { iv, ct } (base64)
+    this.yEncryptedPages = this.doc.getMap('notes_pages_enc');
+    this.onEncryptedNoteUpdate = null; // (pageId)
 
     // Local IndexedDB persistence for offline-first Yjs doc
     this.indexeddbProvider = null;
@@ -48,6 +58,7 @@ class SyncEngine {
     } catch (e) {
       console.warn('[SyncEngine] IndexeddbPersistence error:', e);
     }
+    if (this.isNewPrivateRoom) this.migrateLegacyGlobalRoom();
 
     // Attachments tracking
     this.attachmentsManifest = [];
@@ -150,16 +161,137 @@ class SyncEngine {
   }
 
   detectRoomName() {
-    // Check URL query param or hash for custom room; otherwise use global open workspace
-    const params = new URLSearchParams(window.location.search);
-    const roomParam = params.get('room');
-    if (roomParam) return roomParam.toLowerCase().replace(/[^a-z0-9_-]/g, '').substring(0, 32);
+    const clean = (v) => (v || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').substring(0, 48);
 
-    const hashMatch = window.location.hash.match(/#room=([a-zA-Z0-9_-]+)/);
-    if (hashMatch && hashMatch[1]) {
-      return hashMatch[1].toLowerCase().substring(0, 32);
+    // 1. Explicit room in the link (#room=... preferred, ?room=... still accepted)
+    const hashMatch = window.location.hash.match(/room=([a-zA-Z0-9_-]+)/);
+    const params = new URLSearchParams(window.location.search);
+    let room = clean(hashMatch ? hashMatch[1] : params.get('room'));
+
+    // 2. Otherwise reuse this device's private room, or create one
+    if (!room) {
+      try { room = clean(localStorage.getItem('ringo_private_room')); } catch (e) {}
     }
-    return 'workspace_global';
+    if (!room) {
+      room = SyncEngine.generateRoomId();
+      this.isNewPrivateRoom = true;
+    }
+    try { localStorage.setItem('ringo_private_room', room); } catch (e) {}
+
+    // Keep the room in the address bar (fragment only) so the link is always shareable
+    try {
+      params.delete('room');
+      const query = params.toString();
+      const url = window.location.pathname + (query ? `?${query}` : '') + `#room=${room}`;
+      if (url !== window.location.pathname + window.location.search + window.location.hash) {
+        history.replaceState(null, '', url);
+      }
+    } catch (e) {}
+    return room;
+  }
+
+  static generateRoomId() {
+    const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789';
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
+  }
+
+  getShareUrl(readOnly = false) {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}${readOnly ? '?view=readonly' : ''}#room=${this.roomName}`;
+  }
+
+  // ==========================================
+  // Room encryption (AES-GCM, key derived from the room ID)
+  // ==========================================
+
+  async initRoomCrypto() {
+    const enc = new TextEncoder();
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode(`ringo-topic:${this.roomName}`));
+    const topicId = Array.from(new Uint8Array(digest).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+    this.topicPrefix = `ringo/v5/${topicId}`;
+
+    const baseKey = await crypto.subtle.importKey('raw', enc.encode(this.roomName), 'HKDF', false, ['deriveKey']);
+    this.roomKey = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('ringo-notepad-v5'), info: enc.encode('room-key') },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  async encryptPayload(text) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.roomKey, new TextEncoder().encode(text));
+    return JSON.stringify({ v: 5, iv: this.uint8ToBase64(iv), ct: this.uint8ToBase64(new Uint8Array(ct)) });
+  }
+
+  async decryptPayload(raw) {
+    const env = JSON.parse(raw.toString());
+    if (!env || env.v !== 5 || !env.iv || !env.ct) throw new Error('Unencrypted or unknown payload');
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: this.base64ToUint8(env.iv) },
+      this.roomKey,
+      this.base64ToUint8(env.ct)
+    );
+    return new TextDecoder().decode(pt);
+  }
+
+  // All MQTT traffic goes through here so the public broker only ever sees ciphertext.
+  securePublish(topic, payload, options) {
+    const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    this._txChain = this._txChain.then(async () => {
+      if (!this.client || !this.roomKey) return;
+      const sealed = await this.encryptPayload(text);
+      this.securePublish(topic, sealed, options);
+    }).catch((e) => console.warn('[SyncEngine] Encrypt/publish error:', e));
+    return this._txChain;
+  }
+
+  // One-time move of this device's notes from the old shared "workspace_global"
+  // room into its new private room, so upgrading doesn't look like data loss.
+  migrateLegacyGlobalRoom() {
+    try {
+      if (localStorage.getItem('ringo_global_migrated')) return;
+      localStorage.setItem('ringo_global_migrated', '1');
+      const legacyManifest = localStorage.getItem('ringo_att_manifest_workspace_global');
+      if (legacyManifest) localStorage.setItem(`ringo_att_manifest_${this.roomName}`, legacyManifest);
+      // Hold off creating the default page until the old notes are merged in, otherwise
+      // two different "Main Notes" texts would collide and the empty one could win.
+      this.migrationPending = true;
+      const finish = () => {
+        if (!this.migrationPending) return;
+        this.migrationPending = false;
+        this.ensureDefaultPage();
+        this.notifyLinksUpdate();
+        this.notifyPagesMetaUpdate();
+        this.notifyNotesUpdate(this.activePageId);
+      };
+      const legacyDoc = new window.Y.Doc();
+      const legacy = new window.IndexeddbPersistence('ringo_crdt_workspace_global', legacyDoc);
+      legacy.on('synced', () => {
+        const update = window.Y.encodeStateAsUpdate(legacyDoc);
+        if (update.length > 2) window.Y.applyUpdate(this.doc, update, 'migration');
+        // Both docs may have created their own Y.Text under the same page id (e.g.
+        // "p_main"); the CRDT keeps only one of them, chosen by client id. Copy any
+        // text that lost that race so the old notes are never silently dropped.
+        const legacyPages = legacyDoc.getMap('notes_pages');
+        this.doc.transact(() => {
+          legacyPages.forEach((legacyText, pageId) => {
+            const oldText = legacyText ? legacyText.toString() : '';
+            const current = this.yNotesPages.get(pageId);
+            if (oldText && current && current.toString() === '') current.insert(0, oldText);
+          });
+        }, 'migration');
+        legacy.destroy();
+        finish();
+      });
+      setTimeout(finish, 3000); // never block a fresh install for long
+    } catch (e) {
+      console.warn('[SyncEngine] Legacy room migration skipped:', e);
+    }
   }
 
   setDeviceName(newName) {
@@ -228,6 +360,12 @@ class SyncEngine {
     // 3. Observe page text changes
     this.bindPageTextObserver(this.activePageId);
 
+    // 3b. Observe ciphertext of protected pages
+    this.yEncryptedPages.observe((event, transaction) => {
+      if (transaction.local || !this.onEncryptedNoteUpdate) return;
+      event.keysChanged.forEach((pageId) => this.onEncryptedNoteUpdate(pageId));
+    });
+
     // 4. Broadcast Yjs incremental updates to network
     this.doc.on('update', (update, origin) => {
       if (origin !== 'remote' && origin !== 'indexeddb') {
@@ -255,6 +393,7 @@ class SyncEngine {
   }
 
   ensureDefaultPage() {
+    if (this.migrationPending) return;
     const pages = this.getPagesMeta();
     if (!pages || pages.length === 0) {
       if (!this.isReadOnly) {
@@ -408,7 +547,7 @@ class SyncEngine {
 
     if (!this.client || !this.isConnected) return;
     try {
-      this.client.publish(`${this.topicPrefix}/awareness`, payload, { qos: 0 });
+      this.securePublish(`${this.topicPrefix}/awareness`, payload, { qos: 0 });
     } catch (e) {}
   }
 
@@ -417,6 +556,13 @@ class SyncEngine {
   // ==========================================
 
   connectBroker() {
+    if (!this.roomKey) {
+      this.roomReady.then(() => this.connectBroker()).catch((e) => {
+        console.warn('[SyncEngine] Room encryption unavailable; staying offline:', e);
+        if (this.onStatusUpdate) this.onStatusUpdate({ status: 'offline', broker: 'encryption unavailable' });
+      });
+      return;
+    }
     if (!window.mqtt || !window.mqtt.connect) {
       console.warn('[SyncEngine] MQTT library not available');
       return;
@@ -480,7 +626,11 @@ class SyncEngine {
       });
 
       this.client.on('message', (topic, payload) => {
-        this.handleIncomingMqttMessage(topic, payload);
+        // Decrypt in arrival order; anything that isn't sealed with this room's key is dropped.
+        this._rxChain = this._rxChain
+          .then(() => this.decryptPayload(payload))
+          .then((plain) => this.handleIncomingMqttMessage(topic, plain))
+          .catch(() => {});
       });
 
       this.client.on('error', (err) => {
@@ -580,7 +730,7 @@ class SyncEngine {
       timestamp: Date.now()
     });
     try {
-      this.client.publish(`${this.topicPrefix}/yjs/update`, payload, { qos: 1 });
+      this.securePublish(`${this.topicPrefix}/yjs/update`, payload, { qos: 1 });
     } catch (e) {}
 
     if (this.broadcastChannel) {
@@ -605,7 +755,7 @@ class SyncEngine {
       timestamp: Date.now()
     });
     try {
-      this.client.publish(`${this.topicPrefix}/yjs/state`, payload, { retain: true, qos: 1 });
+      this.securePublish(`${this.topicPrefix}/yjs/state`, payload, { retain: true, qos: 1 });
     } catch (e) {}
   }
 
@@ -678,7 +828,9 @@ class SyncEngine {
     if (lockOptions && lockOptions.isLocked) {
       pageMeta.isLocked = true;
       pageMeta.salt = lockOptions.salt;
-      pageMeta.keyHash = lockOptions.keyHash;
+      if (lockOptions.enc) pageMeta.enc = lockOptions.enc;
+      if (lockOptions.check) pageMeta.check = lockOptions.check;
+      if (lockOptions.keyHash) pageMeta.keyHash = lockOptions.keyHash;
       if (lockOptions.hint) pageMeta.hint = lockOptions.hint;
     }
 
@@ -718,6 +870,7 @@ class SyncEngine {
       if (idx !== -1) {
         this.yPagesMeta.delete(idx, 1);
         this.yNotesPages.delete(pageId);
+        this.yEncryptedPages.delete(pageId);
       }
     });
 
@@ -730,6 +883,31 @@ class SyncEngine {
       this.notifyPagesMetaUpdate();
     }
     return true;
+  }
+
+  getEncryptedNote(pageId) {
+    return this.yEncryptedPages.get(pageId) || null;
+  }
+
+  setEncryptedNote(pageId, blob) {
+    this.doc.transact(() => {
+      this.yEncryptedPages.set(pageId, blob);
+    }, 'local_textarea');
+    this.setLocalTyping(true);
+  }
+
+  updatePageMeta(pageId, patch) {
+    this.doc.transact(() => {
+      const meta = this.yPagesMeta.toArray();
+      const idx = meta.findIndex(p => p && p.id === pageId);
+      if (idx !== -1) {
+        const item = { ...meta[idx], ...patch };
+        Object.keys(item).forEach(k => item[k] === undefined && delete item[k]);
+        this.yPagesMeta.delete(idx, 1);
+        this.yPagesMeta.insert(idx, [item]);
+      }
+    });
+    this.notifyPagesMetaUpdate();
   }
 
   getNoteText(pageId = this.activePageId) {
@@ -973,9 +1151,9 @@ class SyncEngine {
     };
     try {
       if (targetPeerId && targetPeerId !== this.deviceId) {
-        this.client.publish(`${this.topicPrefix}/attachments/req/${targetPeerId}`, JSON.stringify(reqPayload), { qos: 0 });
+        this.securePublish(`${this.topicPrefix}/attachments/req/${targetPeerId}`, JSON.stringify(reqPayload), { qos: 0 });
       } else {
-        this.client.publish(`${this.topicPrefix}/attachments/req/any`, JSON.stringify(reqPayload), { qos: 0 });
+        this.securePublish(`${this.topicPrefix}/attachments/req/any`, JSON.stringify(reqPayload), { qos: 0 });
       }
     } catch (e) {}
   }
@@ -1047,7 +1225,7 @@ class SyncEngine {
           senderId: this.deviceId
         };
 
-        this.client.publish(`${this.topicPrefix}/attachments/chunk/${targetPeerId}/${item.id}`, JSON.stringify(packet), { qos: 0 });
+        this.securePublish(`${this.topicPrefix}/attachments/chunk/${targetPeerId}/${item.id}`, JSON.stringify(packet), { qos: 0 });
 
         const percent = Math.round(((i + 1) / totalChunks) * 100);
         if (this.onTransferProgress && (i % 4 === 0 || i === totalChunks - 1)) {
@@ -1187,7 +1365,7 @@ class SyncEngine {
       };
       const target = state.senderId || 'any';
       try {
-        this.client.publish(`${this.topicPrefix}/attachments/missing/${target}`, JSON.stringify(payload), { qos: 0 });
+        this.securePublish(`${this.topicPrefix}/attachments/missing/${target}`, JSON.stringify(payload), { qos: 0 });
       } catch (e) {}
     }
   }
@@ -1232,7 +1410,7 @@ class SyncEngine {
           senderId: this.deviceId
         };
 
-        this.client.publish(`${this.topicPrefix}/attachments/chunk/${req.requesterId}/${item.id}`, JSON.stringify(packet), { qos: 0 });
+        this.securePublish(`${this.topicPrefix}/attachments/chunk/${req.requesterId}/${item.id}`, JSON.stringify(packet), { qos: 0 });
         await new Promise(r => setTimeout(r, 25));
       }
     } catch (err) {
@@ -1298,7 +1476,7 @@ class SyncEngine {
         lastUpdatedAt: Date.now(),
         senderId: this.deviceId
       };
-      this.client.publish(`${this.topicPrefix}/attachments/manifest`, JSON.stringify(payload), { retain: true, qos: 1 });
+      this.securePublish(`${this.topicPrefix}/attachments/manifest`, JSON.stringify(payload), { retain: true, qos: 1 });
     }
   }
 
@@ -1383,7 +1561,7 @@ class SyncEngine {
       timestamp: Date.now()
     };
     try {
-      this.client.publish(`${this.topicPrefix}/webrtc/signal/${targetPeerId}`, JSON.stringify(payload), { qos: 1 });
+      this.securePublish(`${this.topicPrefix}/webrtc/signal/${targetPeerId}`, JSON.stringify(payload), { qos: 1 });
     } catch (e) {}
   }
 

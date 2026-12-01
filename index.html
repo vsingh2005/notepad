@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Isometra:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=2.7.1">
+  <link rel="stylesheet" href="css/style.css?v=2.8.0">
 </head>
 <body class="view-split" data-ruling="translucent">
 
@@ -162,9 +162,9 @@
         </div>
       </div>
       <div class="header-share-row">
-        <button class="btn btn-primary" id="btn-share-room" title="Share link to view & edit on another device">
+        <button class="btn btn-primary" id="btn-share-room" title="Open this notepad on your phone, tablet, or another computer">
           <svg class="icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
-          <span>Share / QR</span>
+          <span>Connect a device</span>
         </button>
         <button class="btn btn-icon-only" id="btn-open-shortcuts" title="Keyboard Shortcuts (?)">
           <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
@@ -243,21 +243,25 @@
 
             <!-- Batch Actions for Links -->
             <div class="link-list-actions">
-              <button class="btn btn-sm" id="btn-open-unread" title="Open unread links in new tabs">
+              <button class="btn btn-sm" id="btn-link-more" type="button" aria-expanded="false" title="More link actions">
+                <span>More</span>
+                <svg class="icon" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+              <button class="btn btn-sm link-more-item" id="btn-open-unread" title="Open unread links in new tabs">
                 <svg class="icon" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                 <span>Open Unread</span>
               </button>
-              <button class="btn btn-sm" id="btn-open-all" title="Open all links in separate tabs">
+              <button class="btn btn-sm link-more-item" id="btn-open-all" title="Open all links in separate tabs">
                 <span>Open All</span>
               </button>
               <button class="btn btn-sm" id="btn-copy-all" title="Copy links as list">
                 <svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                 <span>Copy All</span>
               </button>
-              <button class="btn btn-sm" id="btn-clear-completed" title="Clear visited links">
+              <button class="btn btn-sm link-more-item" id="btn-clear-completed" title="Clear visited links">
                 <span>Clear Visited</span>
               </button>
-              <button class="btn btn-sm" id="btn-clear-all" title="Delete all links permanently">
+              <button class="btn btn-sm link-more-item" id="btn-clear-all" title="Delete all links permanently">
                 <svg class="icon" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                 <span>Delete All</span>
               </button>
@@ -283,7 +287,7 @@
           </div>
           <div class="empty-title">Your blank link sheet is ready</div>
           <div class="empty-subtitle">
-            Copy any link on your phone, tablet, laptop, or desktop and press <kbd class="kbd-shortcut">Cmd/Ctrl + V</kbd> or click <strong>Paste Clipboard</strong> above to start syncing.
+            Copy any link on your phone, tablet, laptop, or desktop and press <kbd class="kbd-shortcut">Cmd/Ctrl + V</kbd> or tap <strong>Paste</strong> to add one.
           </div>
         </div>
       </div>
@@ -370,7 +374,7 @@
             <textarea 
               id="paper-textarea" 
               class="paper-textarea" 
-              placeholder="Start typing your notes freely here... Keystrokes sync automatically across any browser and device in real time with Yjs CRDT."
+              placeholder="Start typing… Everything saves automatically and shows up on any device you connect."
               spellcheck="false"
             ></textarea>
             <!-- Remote Cursors Overlay Container -->
@@ -481,7 +485,7 @@
         <div class="footer-meta">
           <span>Active Device: <strong id="stat-device-name" class="clickable-device-name" title="Click to rename device">Detecting...</strong></span>
           <span>•</span>
-          <span>Pristine IndexedDB Storage</span>
+          <span>Saved on this device</span>
         </div>
       </footer>
     </div>
@@ -546,7 +550,7 @@
         </div>
       </div>
       <div class="quick-paste-hint">
-        <span class="quick-paste-sync-desc">Auto-syncs across all browsers & devices in real time with Yjs CRDT</span>
+        <span class="quick-paste-sync-desc">Shows up instantly on your connected devices</span>
         <span class="quick-paste-shortcut-desc"><kbd class="kbd-shortcut">/</kbd> focus &bull; <kbd class="kbd-shortcut">Ctrl+V</kbd> paste</span>
       </div>
     </section>
@@ -590,14 +594,14 @@
   <div class="modal-overlay" id="share-modal">
     <div class="modal-dialog">
       <div class="modal-header">
-        <div class="modal-title">Share Workspace</div>
+        <div class="modal-title">Connect a device</div>
         <button class="btn-close-modal" id="btn-close-modal" aria-label="Close dialog">
           <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
 
       <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">
-        Scan on your phone or open on another device to sync notes and links instantly in real time.
+        Scan this on your phone, or open the link on another computer. Anyone with this link can read and edit this notepad, so only share it with people you trust.
       </p>
 
       <div class="qr-code-box" id="qr-code-box">
@@ -609,7 +613,9 @@
         <button class="btn btn-primary" id="btn-copy-share-url">Copy Link</button>
       </div>
 
-      <div class="share-url-box" style="margin-top: -6px;">
+      <!-- Read-only links were removed: the room link is also the encryption key, so a
+           "view only" flag in the URL could simply be deleted by the recipient. -->
+      <div class="share-url-box" style="display: none;">
         <input type="text" id="share-readonly-input" class="share-url-input" readonly />
         <button class="btn" id="btn-copy-readonly-url" title="Copy read-only view link">Copy Read-Only</button>
       </div>
@@ -740,14 +746,14 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- Core sync bundle; ZIP and QRCode engines load on demand -->
-  <script defer src="js/sync-bundle.js?v=2.7.1"></script>
+  <script defer src="js/sync-bundle.js?v=2.8.0"></script>
   <!-- WebCrypto Public-Key Identity & Cached Login Manager -->
-  <script defer src="js/auth-identity.js?v=2.7.1"></script>
+  <script defer src="js/auth-identity.js?v=2.8.0"></script>
   <!-- Animated Nature Ambience Engine -->
-  <script defer src="js/nature.js?v=2.7.1"></script>
+  <script defer src="js/nature.js?v=2.8.0"></script>
   <!-- Real-Time Sync Engine -->
-  <script defer src="js/sync.js?v=2.7.1"></script>
+  <script defer src="js/sync.js?v=2.8.0"></script>
   <!-- UI Controller -->
-  <script defer src="js/app.js?v=2.7.1"></script>
+  <script defer src="js/app.js?v=2.8.0"></script>
 </body>
 </html>

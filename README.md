@@ -9,9 +9,11 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
 ## Key Highlights
 
 - **Universal Real-Time Cross-Device Sync**: Connects phones, tablets, laptops, and desktop computers simultaneously. Keystrokes and links update in real time.
-- **Cloud-Retained Persistence (0 Users Online)**:
-  - You can paste a link or type notes, close your browser completely with 0 users online, and another user opening the site hours or days later will immediately see all links and text intact.
-  - Links and notes remain saved in local storage and cloud storage until manually deleted.
+- **Private by Default, End-to-End Encrypted**:
+  - Each device starts in its own private notepad. Its ID lives in the link (`#room=...`) and never reaches a server.
+  - Everything sent through the public MQTT relay is encrypted with AES-GCM using a key derived from that ID, so the relay only ever sees ciphertext.
+  - Use **Connect a device** to open the same notepad on your phone or laptop. Anyone with the link can read and edit it.
+  - Notes stay on each device (IndexedDB) and are re-shared encrypted, so they're still there after every device goes offline.
 - **Optimized for Pasting Links**:
   - Paste links one by one using <kbd>Cmd+V</kbd> or <kbd>Ctrl+V</kbd> anywhere on the sheet.
   - Automatically fetches domain badges and clean favicons.
@@ -32,13 +34,13 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
   - **Media Previews & Lightbox**: Fullscreen lightbox player for pictures and videos, audio playback controls, original file download, and customizable captions/notes.
 - **Blank Typable Sheet**:
   - Switch anytime to **Blank Notepad** for freeform, collaborative text editing with debounced cloud persistence and cursor preservation.
-  - **Passkey-Protected & Encrypted Pages**: Create private pages locked with an optional secret key (or generated PIN/passkey). Other users and devices must enter the key to view or edit notes.
+  - **Passkey-Protected Pages**: Lock a page with a passkey. The passkey is stretched with PBKDF2 into an AES-GCM key and the page is stored only as ciphertext, so even people who share your notepad link can't read it without the passkey. (Protected pages sync as whole-page saves rather than character-by-character merges.)
   - **Custom Paper Rulings**: Blank Sheet, Lined Paper, Grid Pattern, Dot Matrix, and **Translucent Glass** (silky frosted glass letting living nature ambience shine through without sacrificing contrast or readability).
   - **Rich Typography Choices**: Clean Sans, Developer Mono, Editorial Serif, Cozy Script (handwritten), Modern Outfit, Typewriter Slab, and Comfort Dyslexic.
   - **Curated Themes**: Isometra Ember, Paper Light, Dark Slate, Warm Sepia, Cyber Neon.
 - **Living Nature Ambience**:
   - Built-in soothing animated backdrop with drifting botanical leaves, glowing ambient particles, and soft sunlight rays.
-  - Active automatically on page load with an optional toggle button.
+  - Off by default; turn it on with the **Ambience** button.
 
 ---
 
@@ -64,7 +66,8 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
 
 ## Live Universal Workflow
 
-1. Open `https://vsingh2005.github.io/notepad/` on your phone, tablet, Mac, or Windows PC.
-2. Watch the status indicator turn green: `Online`.
-3. Copy any link or type notes on one device.
-4. Open the site on any other device: your links and notes appear in real time.
+1. Open `https://vsingh2005.github.io/notepad/` on one device. You get a private notepad.
+2. Tap **Connect a device** and scan the QR code (or open the link) on your other device.
+3. Type notes or paste links on either one; they appear on both in real time.
+
+Upgrading from an older version? Your existing notes are moved into your new private notepad automatically the first time you open it on that device.

@@ -5197,3 +5197,24 @@ html body #paper-textarea {
   text-shadow: none !important;
 }
 .link-card { content-visibility: auto; contain-intrinsic-size: auto 150px; }
+
+
+/* ---- Simpler link toolbar: rarely used bulk actions live behind "More" ---- */
+.link-list-actions .link-more-item { display: none; }
+.link-list-actions.show-more .link-more-item { display: inline-flex; }
+.link-list-actions.show-more #btn-link-more svg { transform: rotate(180deg); }
+
+/* Nothing to filter or search until there are links */
+.link-list-view.is-empty .link-filter-chips,
+.link-list-view.is-empty .link-search-row { display: none; }
+
+/* Link cards in narrow columns (Side-by-Side, phones): put the action buttons on
+   their own row instead of squeezing the URL to nothing underneath them. */
+#link-list-view { container-type: inline-size; container-name: linklist; }
+@container linklist (max-width: 560px) {
+  .link-card { flex-wrap: wrap; }
+  .link-card-left { flex: 1 1 100%; }
+  .link-card-actions { flex: 1 1 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .link-details { min-width: 0; overflow: hidden; }
+  .link-card .card-drag-handle { position: absolute; left: 3px; top: 10px; }
+}

@@ -20,7 +20,7 @@ class NatureAmbience {
     if (saved !== null) {
       this.isActive = saved === 'true';
     } else {
-      this.isActive = !prefersReducedMotion;
+      this.isActive = false; // calm by default; the Ambience button turns it on
     }
 
     this.particles = [];

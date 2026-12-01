@@ -1,14 +1,13 @@
 {
   "name": "notepad",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Real-time, end-to-end encrypted notepad and link hub that syncs across devices with no backend",
   "scripts": {
     "build": "esbuild src/bundle.js --bundle --minify --platform=browser --target=es2020 --outfile=js/sync-bundle.js && esbuild src/zip.js --bundle --minify --platform=browser --target=es2020 --outfile=js/zip-bundle.js && esbuild src/qrcode.js --bundle --minify --platform=browser --target=es2020 --outfile=js/qrcode-bundle.js",
     "test": "node --test tests/*.test.cjs"
   },
   "keywords": [],
-  "author": "",
+  "author": "Vansh Singh",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
@@ -21,5 +20,6 @@
     "jszip": "^3.10.2",
     "mqtt": "^5.16.0",
     "qrcode": "^1.5.4"
-  }
+  },
+  "private": true
 }

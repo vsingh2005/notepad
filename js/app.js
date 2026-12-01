@@ -286,46 +286,127 @@
 
     generatePasskey() {
       const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-      let p1 = '';
-      let p2 = '';
-      for (let i = 0; i < 4; i++) p1 += chars.charAt(Math.floor(Math.random() * chars.length));
-      for (let i = 0; i < 4; i++) p2 += chars.charAt(Math.floor(Math.random() * chars.length));
-      return `${p1}-${p2}`;
+      const bytes = crypto.getRandomValues(new Uint8Array(12));
+      const out = Array.from(bytes, b => chars[b % chars.length]).join('');
+      return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}`;
     },
 
+    // Legacy (v1) pages only stored a salted SHA-256 of the passkey. Kept so those
+    // pages can still be unlocked once and upgraded to real encryption.
     async hashKey(salt, key) {
       if (!key) return '';
-      const str = `${salt}:${key.trim()}`;
-      const enc = new TextEncoder();
-      if (window.crypto && window.crypto.subtle) {
-        const buf = await window.crypto.subtle.digest('SHA-256', enc.encode(str));
-        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-      } else {
-        let h = 0;
-        for (let i = 0; i < str.length; i++) {
-          h = ((h << 5) - h) + str.charCodeAt(i);
-          h |= 0;
-        }
-        return 'fb_' + Math.abs(h).toString(16);
-      }
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${key.trim()}`));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
     },
 
-    async verifyKey(salt, key, keyHash) {
-      if (!key || !keyHash) return false;
-      const computed = await PageCrypto.hashKey(salt, key);
-      return computed === keyHash;
+    toB64(u8) {
+      let bin = '';
+      for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+      return btoa(bin);
+    },
+
+    fromB64(b64) {
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8;
+    },
+
+    // v2 pages: the passkey is stretched with PBKDF2 into an AES-GCM key, and the
+    // page body is stored only as ciphertext. Nobody without the key can read it.
+    async deriveKey(salt, key) {
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(key.trim()), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 310000 },
+        base,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    },
+
+    async encrypt(cryptoKey, text) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, new TextEncoder().encode(text));
+      return { iv: this.toB64(iv), ct: this.toB64(new Uint8Array(ct)) };
+    },
+
+    async decrypt(cryptoKey, blob) {
+      if (!blob || !blob.iv || !blob.ct) return '';
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: this.fromB64(blob.iv) }, cryptoKey, this.fromB64(blob.ct));
+      return new TextDecoder().decode(pt);
+    },
+
+    CHECK_TEXT: 'ringo-page-key-ok',
+
+    async makeCheck(cryptoKey) {
+      return this.encrypt(cryptoKey, this.CHECK_TEXT);
+    },
+
+    // Returns the AES key if the passkey is right, otherwise null.
+    async unlock(page, key) {
+      if (!page || !key) return null;
+      if (page.enc === 2) {
+        try {
+          const cryptoKey = await this.deriveKey(page.salt, key);
+          const check = await this.decrypt(cryptoKey, page.check);
+          return check === this.CHECK_TEXT ? cryptoKey : null;
+        } catch (e) {
+          return null;
+        }
+      }
+      // Legacy page: verify against the old hash, then upgrade it in place
+      const legacyOk = page.keyHash && (await this.hashKey(page.salt, key)) === page.keyHash;
+      if (!legacyOk) return null;
+      const cryptoKey = await this.deriveKey(page.salt, key);
+      const plain = window.syncEngine.getNoteText(page.id) || '';
+      window.syncEngine.setEncryptedNote(page.id, await this.encrypt(cryptoKey, plain));
+      window.syncEngine.setNoteText('', page.id);
+      window.syncEngine.updatePageMeta(page.id, { enc: 2, check: await this.makeCheck(cryptoKey), keyHash: undefined });
+      return cryptoKey;
     }
   };
+
+  // pageId -> AES-GCM CryptoKey for protected pages unlocked on this device
+  const pageCryptoKeys = new Map();
+  let encryptedSaveTimer = null;
+
+  function getPageMeta(pageId) {
+    if (!window.syncEngine) return null;
+    return window.syncEngine.getPagesMeta().find(p => p && p.id === pageId) || null;
+  }
+
+  function isEncryptedPage(pageId) {
+    const page = getPageMeta(pageId);
+    return !!(page && page.isLocked && page.enc === 2);
+  }
+
+  async function readEncryptedPage(pageId) {
+    const cryptoKey = pageCryptoKeys.get(pageId);
+    if (!cryptoKey) return '';
+    try {
+      return await PageCrypto.decrypt(cryptoKey, window.syncEngine.getEncryptedNote(pageId));
+    } catch (e) {
+      console.warn('[PageCrypto] Could not decrypt page', pageId, e);
+      return '';
+    }
+  }
+
+  function scheduleEncryptedSave(pageId, text) {
+    clearTimeout(encryptedSaveTimer);
+    encryptedSaveTimer = setTimeout(async () => {
+      const cryptoKey = pageCryptoKeys.get(pageId);
+      if (!cryptoKey) return;
+      window.syncEngine.setEncryptedNote(pageId, await PageCrypto.encrypt(cryptoKey, text));
+    }, 400);
+  }
 
   function isPageLocked(pageId) {
     if (!pageId || !window.syncEngine) return false;
     const meta = window.syncEngine.getPagesMeta();
     const page = meta.find(p => p && p.id === pageId);
     if (!page || !page.isLocked) return false;
-    if (unlockedPageKeys.has(pageId)) return false;
-    const cached = sessionStorage.getItem(`ringo_page_key_${pageId}`);
-    if (cached) return false;
-    return true;
+    return !pageCryptoKeys.has(pageId);
   }
 
   async function isPageUnlockedAsync(pageId) {
@@ -334,12 +415,13 @@
     const page = meta.find(p => p && p.id === pageId);
     if (!page || !page.isLocked) return true;
 
-    if (unlockedPageKeys.has(pageId)) return true;
+    if (pageCryptoKeys.has(pageId)) return true;
     const cached = sessionStorage.getItem(`ringo_page_key_${pageId}`);
     if (cached) {
-      const valid = await PageCrypto.verifyKey(page.salt, cached, page.keyHash);
-      if (valid) {
+      const cryptoKey = await PageCrypto.unlock(page, cached);
+      if (cryptoKey) {
         unlockedPageKeys.set(pageId, cached);
+        pageCryptoKeys.set(pageId, cryptoKey);
         return true;
       } else {
         try { sessionStorage.removeItem(`ringo_page_key_${pageId}`); } catch (e) {}
@@ -624,8 +706,23 @@
     };
 
     // 2. Notes update from Yjs
+    sync.onEncryptedNoteUpdate = async (pageId) => {
+      if (pageId !== activeNotePageId || isPageLocked(pageId)) return;
+      const text = await readEncryptedPage(pageId);
+      if (pageId !== activeNotePageId || paperTextarea.value === text) return;
+      const start = paperTextarea.selectionStart;
+      const end = paperTextarea.selectionEnd;
+      const isFocused = (document.activeElement === paperTextarea);
+      paperTextarea.value = text;
+      if (isFocused) {
+        try { paperTextarea.setSelectionRange(start, end); } catch (e) {}
+      }
+      updateTextStats(text);
+      if (noteEditorMode === 'preview') renderMarkdownPreview(text);
+    };
+
     sync.onNotesUpdate = (text, pageId) => {
-      if (pageId === activeNotePageId) {
+      if (pageId === activeNotePageId && !isEncryptedPage(pageId)) {
         if (isPageLocked(pageId)) {
           // Do not leak notes into textarea when page is locked on this device
           return;
@@ -874,6 +971,9 @@
     const target = {children: [], appendChild(node) { this.children.push(node); }};
     pruneCards(linkCardCache, currentLinks);
 
+    const linkListView = document.getElementById('link-list-view');
+    if (linkListView) linkListView.classList.toggle('is-empty', currentLinks.length === 0);
+
     // 1. Filter links
     let filtered = [...currentLinks];
 
@@ -1116,7 +1216,7 @@
           <span class="check-tick"></span>
         </label>
         <div class="link-favicon-wrap">
-          <img class="link-favicon" src="${faviconUrl}" alt="" onerror="this.parentElement.innerHTML='${ICONS.globe}'" />
+          <img class="link-favicon" src="${faviconUrl}" alt="" />
         </div>
         <div class="link-details">
           <div class="link-badge-row">
@@ -1131,14 +1231,14 @@
                 role="button"
                 aria-label="Uploaded by ${escapeHtml(uploader.name)}"
               >
-                <span class="uploader-avatar-dot" style="background-color: ${uploader.color};"></span>
+                <span class="uploader-avatar-dot" style="background-color: ${safeColor(uploader.color)};"></span>
                 <svg class="icon uploader-badge-icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                 <span class="uploader-badge-name">${escapeHtml(uploader.name)}</span>
                 ${uploader.isSelf ? '<span class="uploader-self-tag">(You)</span>' : ''}
               </span>
               <div class="link-uploader-hover-card" role="tooltip">
                 <div class="hover-card-header">
-                  <div class="hover-card-avatar" style="background-color: ${uploader.color};">
+                  <div class="hover-card-avatar" style="background-color: ${safeColor(uploader.color)};">
                     ${uploader.initial}
                   </div>
                   <div class="hover-card-user">
@@ -1198,6 +1298,15 @@
         </button>` : ''}
       </div>
     `;
+
+    // Fall back to a globe icon if the favicon can't load (offline, blocked, unknown site).
+    // Done in JS because an inline onerror with the SVG markup broke the attribute quoting.
+    const faviconImg = card.querySelector('.link-favicon');
+    if (faviconImg) {
+      faviconImg.addEventListener('error', () => {
+        if (faviconImg.parentElement) faviconImg.parentElement.innerHTML = ICONS.globe;
+      }, { once: true });
+    }
 
     // Event bindings
     const checkbox = card.querySelector('.link-checkbox');
@@ -1305,7 +1414,9 @@
   async function switchNotePage(pageId) {
     if (!pageId) return;
     activeNotePageId = pageId;
-    if (window.syncEngine) {
+    // Skip if the engine is already on this page: setActivePage re-notifies page
+    // metadata listeners, which call back into switchNotePage (infinite recursion).
+    if (window.syncEngine && window.syncEngine.activePageId !== pageId) {
       window.syncEngine.setActivePage(pageId);
     }
 
@@ -1348,7 +1459,10 @@
       pageLockStatusPill.style.display = isLocked ? 'inline-flex' : 'none';
     }
 
-    const currentText = (window.syncEngine ? window.syncEngine.getNoteText(pageId) : '') || '';
+    const currentText = (isLocked && isEncryptedPage(pageId))
+      ? await readEncryptedPage(pageId)
+      : ((window.syncEngine ? window.syncEngine.getNoteText(pageId) : '') || '');
+    if (activeNotePageId !== pageId) return; // user switched pages while decrypting
     paperTextarea.value = currentText;
     updateTextStats(currentText);
     if (noteEditorMode === 'preview') {
@@ -1469,9 +1583,10 @@
         tag: '@User#0000',
         username: 'User'
       };
-      const bgTint = hexToRgba(curUser.color, 0.16);
-      const borderTint = hexToRgba(curUser.color, 0.45);
-      let html = `<mark class="author-mark" style="--author-color: ${curUser.color}; --author-tint: ${bgTint}; --author-border: ${borderTint};" title="Written by ${escapeHtml(curUser.tag)}">${escapeHtml(text)}</mark>`;
+      const curColor = safeColor(curUser.color);
+      const bgTint = hexToRgba(curColor, 0.16);
+      const borderTint = hexToRgba(curColor, 0.45);
+      let html = `<mark class="author-mark" style="--author-color: ${curColor}; --author-tint: ${bgTint}; --author-border: ${borderTint};" title="Written by ${escapeHtml(curUser.tag)}">${escapeHtml(text)}</mark>`;
       if (text.endsWith('\n')) html += '<br>&nbsp;';
       patchAuthorMarkup(html);
       authorHighlightsBackdrop.scrollTop = paperTextarea.scrollTop;
@@ -1482,7 +1597,7 @@
     let html = '';
     for (const op of delta) {
       if (typeof op.insert !== 'string' || !op.insert) continue;
-      const authorColor = op.attributes?.authorColor || (window.AuthIdentity && window.AuthIdentity.currentUser ? window.AuthIdentity.currentUser.color : '#10b981');
+      const authorColor = safeColor(op.attributes?.authorColor || (window.AuthIdentity && window.AuthIdentity.currentUser ? window.AuthIdentity.currentUser.color : '#10b981'));
       const authorTag = op.attributes?.author || (window.AuthIdentity && window.AuthIdentity.currentUser ? window.AuthIdentity.currentUser.tag : '@User#0000');
       const bgTint = hexToRgba(authorColor, 0.16);
       const borderTint = hexToRgba(authorColor, 0.45);
@@ -1576,8 +1691,9 @@
       escaped = escaped.replace(/<(p|h1|h2|h3|blockquote|pre)([^>]*)>([\s\S]*?)<\/\1>/gi, (match, tag, attrs, inner) => {
         const author = lineAuthors[blockIdx] || defaultAuthor;
         blockIdx++;
-        const bgTint = hexToRgba(author.color, 0.12);
-        return `<${tag}${attrs} class="md-author-block" style="--author-color:${author.color};--author-tint:${bgTint};" title="Written by ${escapeHtml(author.tag)}">${inner} <span class="md-author-badge" style="background:${author.color};">${escapeHtml(author.tag)}</span></${tag}>`;
+        const authorColor = safeColor(author.color);
+        const bgTint = hexToRgba(authorColor, 0.12);
+        return `<${tag}${attrs} class="md-author-block" style="--author-color:${authorColor};--author-tint:${bgTint};" title="Written by ${escapeHtml(author.tag)}">${inner} <span class="md-author-badge" style="background:${author.color};">${escapeHtml(author.tag)}</span></${tag}>`;
       });
     }
 
@@ -1655,9 +1771,9 @@
       pill.style.borderColor = peer.color;
       pill.title = `${peer.name} (${peer.os})${peer.isSelf ? ' - You' : ''}`;
 
-      const initial = (peer.name || 'D').charAt(0).toUpperCase();
+      const initial = escapeHtml((peer.name || 'D').charAt(0).toUpperCase());
       pill.innerHTML = `
-        <span class="peer-dot" style="background-color: ${peer.color};"></span>
+        <span class="peer-dot" style="background-color: ${safeColor(peer.color)};"></span>
         <span class="peer-initial">${initial}</span>
       `;
       activePeersAvatars.appendChild(pill);
@@ -1673,7 +1789,7 @@
       const item = document.createElement('div');
       item.className = 'popover-peer-item';
       item.innerHTML = `
-        <span class="peer-status-dot" style="background-color: ${peer.color};"></span>
+        <span class="peer-status-dot" style="background-color: ${safeColor(peer.color)};"></span>
         <span class="popover-peer-name">${escapeHtml(peer.name)} ${peer.isSelf ? '(You)' : ''}</span>
         <span class="popover-peer-os">${escapeHtml(peer.os)}</span>
       `;
@@ -1822,8 +1938,8 @@
       // Hide cursor if scrolled outside visible viewport
       if (coords.top < -40 || coords.top > viewportHeight + 40) return;
 
-      const userColor = c.user.color || '#10b981';
-      const initial = ((c.user.name || 'U')[0] || 'U').toUpperCase();
+      const userColor = safeColor(c.user.color);
+      const initial = escapeHtml(((c.user.name || 'U')[0] || 'U').toUpperCase());
       const safeName = escapeHtml(c.user.name || 'User');
       const safeTag = escapeHtml(c.user.tag || `@${c.user.name || 'User'}`);
       const safeOs = escapeHtml(c.user.os || 'Device');
@@ -2578,7 +2694,11 @@
     paperTextarea.addEventListener('input', () => {
       if (isReadOnlyMode || isPageLocked(activeNotePageId)) return;
       const text = paperTextarea.value;
-      window.syncEngine.setNoteText(text, activeNotePageId);
+      if (isEncryptedPage(activeNotePageId)) {
+        scheduleEncryptedSave(activeNotePageId, text);
+      } else {
+        window.syncEngine.setNoteText(text, activeNotePageId);
+      }
       scheduleEditorDecorations();
       window.syncEngine.setLocalCursor(paperTextarea.selectionStart, paperTextarea.selectionEnd);
       renderRemoteCursors();
@@ -2705,16 +2825,19 @@
           return;
         }
         const salt = PageCrypto.generateSalt();
-        const keyHash = await PageCrypto.hashKey(salt, key);
+        const cryptoKey = await PageCrypto.deriveKey(salt, key);
         const lockOptions = {
           isLocked: true,
+          enc: 2,
           salt: salt,
-          keyHash: keyHash
+          check: await PageCrypto.makeCheck(cryptoKey)
         };
 
         const newId = window.syncEngine.addPage(title, lockOptions);
         if (newId) {
           unlockedPageKeys.set(newId, key);
+          pageCryptoKeys.set(newId, cryptoKey);
+          window.syncEngine.setEncryptedNote(newId, await PageCrypto.encrypt(cryptoKey, ''));
           try {
             sessionStorage.setItem(`ringo_page_key_${newId}`, key);
           } catch (e) {}
@@ -2753,9 +2876,10 @@
         return;
       }
 
-      const valid = await PageCrypto.verifyKey(page.salt, key, page.keyHash);
-      if (valid) {
+      const cryptoKey = await PageCrypto.unlock(page, key);
+      if (cryptoKey) {
         unlockedPageKeys.set(activeNotePageId, key);
+        pageCryptoKeys.set(activeNotePageId, cryptoKey);
         try {
           sessionStorage.setItem(`ringo_page_key_${activeNotePageId}`, key);
         } catch (err) {}
@@ -3225,6 +3349,19 @@
 
     // 14. Share & Shortcuts Modals
     btnShareRoom.addEventListener('click', openShareModal);
+
+    const btnLinkMore = document.getElementById('btn-link-more');
+    if (btnLinkMore) {
+      btnLinkMore.addEventListener('click', () => {
+        const actions = btnLinkMore.closest('.link-list-actions');
+        const open = actions.classList.toggle('show-more');
+        btnLinkMore.setAttribute('aria-expanded', String(open));
+      });
+    }
+
+    if (window.syncEngine && window.syncEngine.isNewPrivateRoom) {
+      setTimeout(() => showToast('This notepad is private to you. Use "Connect a device" (the share icon) to open it on your other devices.'), 1200);
+    }
     btnCloseModal.addEventListener('click', closeShareModal);
     shareModal.addEventListener('click', (e) => {
       if (e.target === shareModal) closeShareModal();
@@ -3338,7 +3475,7 @@
     });
 
     if (addedCount === 1) {
-      showToast('Clean link added & synced via CRDT');
+      showToast('Link added');
     } else if (addedCount > 1) {
       showToast(`${addedCount} clean links added & synced`);
     }
@@ -3442,12 +3579,10 @@
   // Share & QR Code (Client-Side Local Generator)
   // ==========================================
   async function openShareModal() {
-    const origin = window.location.origin;
-    const pathname = window.location.pathname;
-    const cleanUrl = origin + pathname;
+    const cleanUrl = window.syncEngine.getShareUrl(false);
 
     shareUrlInput.value = cleanUrl;
-    shareReadonlyInput.value = cleanUrl + '?view=readonly';
+    shareReadonlyInput.value = window.syncEngine.getShareUrl(true);
 
     if (qrCodeBox) {
       qrCodeBox.innerHTML = '<span style="font-size:12px;color:var(--text-subtle);">Generating QR...</span>';
@@ -3542,6 +3677,11 @@
     } catch (e) {
       return date.toLocaleTimeString();
     }
+  }
+
+  // Colors arrive from other devices, so only accept plain hex values before putting them in markup.
+  function safeColor(value, fallback = '#10b981') {
+    return (typeof value === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(value.trim())) ? value.trim() : fallback;
   }
 
   function escapeHtml(str) {
