@@ -1701,7 +1701,7 @@
         blockIdx++;
         const authorColor = safeColor(author.color);
         const bgTint = hexToRgba(authorColor, 0.12);
-        return `<${tag}${attrs} class="md-author-block" style="--author-color:${authorColor};--author-tint:${bgTint};" title="Written by ${escapeHtml(author.tag)}">${inner} <span class="md-author-badge" style="background:${author.color};">${escapeHtml(author.tag)}</span></${tag}>`;
+        return `<${tag}${attrs} class="md-author-block" style="--author-color:${authorColor};--author-tint:${bgTint};" title="Written by ${escapeHtml(author.tag)}">${inner} <span class="md-author-badge" style="background:${authorColor};">${escapeHtml(author.tag)}</span></${tag}>`;
       });
     }
 

@@ -245,7 +245,7 @@ class SyncEngine {
     this._txChain = this._txChain.then(async () => {
       if (!this.client || !this.roomKey) return;
       const sealed = await this.encryptPayload(text);
-      this.securePublish(topic, sealed, options);
+      this.client.publish(topic, sealed, options);
     }).catch((e) => console.warn('[SyncEngine] Encrypt/publish error:', e));
     return this._txChain;
   }
