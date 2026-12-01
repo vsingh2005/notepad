@@ -10,6 +10,10 @@
  * - Resilient MQTT broker management with zero reconnect storms
  */
 
+// Notes, links and presence live in one notepad that every visitor shares. The
+// private room from the "Connect a device" link only carries media and P2P transfers.
+const SHARED_ROOM = 'workspace_global';
+
 class SyncEngine {
   constructor() {
     this.deviceInfo = this.initDeviceIdentity();
@@ -17,13 +21,18 @@ class SyncEngine {
     this.deviceName = this.deviceInfo.name;
     this.deviceColor = this.deviceInfo.color;
 
-    // Room configuration. Every device gets its own private room by default; the
-    // room ID lives in the URL fragment (#room=...), which browsers never send to a
-    // server, and doubles as the secret that encrypts all traffic for that room.
+    // Two channels:
+    // - Shared (SHARED_ROOM): notes, links, presence and cursors. Same for everyone.
+    // - Private room: media manifest, file chunks and WebRTC signaling. Every device
+    //   gets its own by default; the ID lives in the URL fragment (#room=...), which
+    //   browsers never send to a server, and doubles as that channel's encryption key.
+    //   "Connect a device" (QR) shares it so two devices can exchange media.
     this.isNewPrivateRoom = false;
     this.roomName = this.detectRoomName();
-    this.topicPrefix = null; // set once the room key has been derived
+    this.topicPrefix = null; // private channel; set once the keys have been derived
     this.roomKey = null;
+    this.sharedPrefix = null; // shared channel
+    this.sharedKey = null;
     this._rxChain = Promise.resolve();
     this._txChain = Promise.resolve();
     this.roomReady = this.initRoomCrypto();
@@ -54,11 +63,11 @@ class SyncEngine {
     // Local IndexedDB persistence for offline-first Yjs doc
     this.indexeddbProvider = null;
     try {
-      this.indexeddbProvider = new window.IndexeddbPersistence(`ringo_crdt_${this.roomName}`, this.doc);
+      this.indexeddbProvider = new window.IndexeddbPersistence(`ringo_crdt_${SHARED_ROOM}`, this.doc);
     } catch (e) {
       console.warn('[SyncEngine] IndexeddbPersistence error:', e);
     }
-    if (this.isNewPrivateRoom) this.migrateLegacyGlobalRoom();
+    this.mergePrivateRoomIntoShared();
 
     // Attachments tracking
     this.attachmentsManifest = [];
@@ -96,7 +105,8 @@ class SyncEngine {
     // Same-tab broadcast channel for instant multi-tab sync
     this.broadcastChannel = null;
     try {
-      this.broadcastChannel = new BroadcastChannel(`ringo_bc_${this.roomName}`);
+      // Only carries Yjs and awareness updates, which belong to the shared notepad
+      this.broadcastChannel = new BroadcastChannel(`ringo_bc_${SHARED_ROOM}`);
       this.broadcastChannel.onmessage = (e) => this.handleBroadcastMessage(e.data);
     } catch (e) {}
   }
@@ -206,58 +216,73 @@ class SyncEngine {
   // Room encryption (AES-GCM, key derived from the room ID)
   // ==========================================
 
-  async initRoomCrypto() {
+  // Each channel's topic is a hash of its name and its AES-GCM key is derived from
+  // the name. The shared channel's name is public, so its encryption only keeps
+  // casual broker traffic unreadable; the private room's name is a secret.
+  async deriveChannel(name) {
     const enc = new TextEncoder();
-    const digest = await crypto.subtle.digest('SHA-256', enc.encode(`ringo-topic:${this.roomName}`));
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode(`ringo-topic:${name}`));
     const topicId = Array.from(new Uint8Array(digest).slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
-    this.topicPrefix = `ringo/v5/${topicId}`;
-
-    const baseKey = await crypto.subtle.importKey('raw', enc.encode(this.roomName), 'HKDF', false, ['deriveKey']);
-    this.roomKey = await crypto.subtle.deriveKey(
+    const baseKey = await crypto.subtle.importKey('raw', enc.encode(name), 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
       { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('ringo-notepad-v5'), info: enc.encode('room-key') },
       baseKey,
       { name: 'AES-GCM', length: 256 },
       false,
       ['encrypt', 'decrypt']
     );
+    return { prefix: `ringo/v5/${topicId}`, key };
   }
 
-  async encryptPayload(text) {
+  async initRoomCrypto() {
+    const [shared, room] = await Promise.all([this.deriveChannel(SHARED_ROOM), this.deriveChannel(this.roomName)]);
+    this.sharedPrefix = shared.prefix;
+    this.sharedKey = shared.key;
+    this.topicPrefix = room.prefix;
+    this.roomKey = room.key;
+  }
+
+  // Shared-channel topics use the shared key; everything else uses the private room key.
+  keyForTopic(topic) {
+    return topic.startsWith(`${this.sharedPrefix}/`) ? this.sharedKey : this.roomKey;
+  }
+
+  async encryptPayload(text, key) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.roomKey, new TextEncoder().encode(text));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
     return JSON.stringify({ v: 5, iv: this.uint8ToBase64(iv), ct: this.uint8ToBase64(new Uint8Array(ct)) });
   }
 
-  async decryptPayload(raw) {
+  async decryptPayload(raw, key) {
     const env = JSON.parse(raw.toString());
     if (!env || env.v !== 5 || !env.iv || !env.ct) throw new Error('Unencrypted or unknown payload');
     const pt = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: this.base64ToUint8(env.iv) },
-      this.roomKey,
+      key,
       this.base64ToUint8(env.ct)
     );
     return new TextDecoder().decode(pt);
   }
 
-  // All MQTT traffic goes through here so the public broker only ever sees ciphertext.
+  // All MQTT traffic goes through here so the broker only sees ciphertext.
   securePublish(topic, payload, options) {
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
     this._txChain = this._txChain.then(async () => {
-      if (!this.client || !this.roomKey) return;
-      const sealed = await this.encryptPayload(text);
+      if (!this.client || !this.roomKey || !this.sharedKey) return;
+      const sealed = await this.encryptPayload(text, this.keyForTopic(topic));
       this.client.publish(topic, sealed, options);
     }).catch((e) => console.warn('[SyncEngine] Encrypt/publish error:', e));
     return this._txChain;
   }
 
-  // One-time move of this device's notes from the old shared "workspace_global"
-  // room into its new private room, so upgrading doesn't look like data loss.
-  migrateLegacyGlobalRoom() {
+  // One-time move of notes and links from this device's private room (where the
+  // previous version kept them) into the shared notepad, so nothing is lost.
+  mergePrivateRoomIntoShared() {
+    const room = this.roomName;
+    const flag = `ringo_shared_merged_${room}`;
     try {
-      if (localStorage.getItem('ringo_global_migrated')) return;
-      localStorage.setItem('ringo_global_migrated', '1');
-      const legacyManifest = localStorage.getItem('ringo_att_manifest_workspace_global');
-      if (legacyManifest) localStorage.setItem(`ringo_att_manifest_${this.roomName}`, legacyManifest);
+      if (!room || room === SHARED_ROOM || this.isNewPrivateRoom || localStorage.getItem(flag)) return;
+      localStorage.setItem(flag, '1');
       // Hold off creating the default page until the old notes are merged in, otherwise
       // two different "Main Notes" texts would collide and the empty one could win.
       this.migrationPending = true;
@@ -269,28 +294,32 @@ class SyncEngine {
         this.notifyPagesMetaUpdate();
         this.notifyNotesUpdate(this.activePageId);
       };
-      const legacyDoc = new window.Y.Doc();
-      const legacy = new window.IndexeddbPersistence('ringo_crdt_workspace_global', legacyDoc);
-      legacy.on('synced', () => {
-        const update = window.Y.encodeStateAsUpdate(legacyDoc);
+      const oldDoc = new window.Y.Doc();
+      const old = new window.IndexeddbPersistence(`ringo_crdt_${room}`, oldDoc);
+      old.on('synced', () => {
+        const update = window.Y.encodeStateAsUpdate(oldDoc);
         if (update.length > 2) window.Y.applyUpdate(this.doc, update, 'migration');
         // Both docs may have created their own Y.Text under the same page id (e.g.
-        // "p_main"); the CRDT keeps only one of them, chosen by client id. Copy any
-        // text that lost that race so the old notes are never silently dropped.
-        const legacyPages = legacyDoc.getMap('notes_pages');
+        // "p_main"); the CRDT keeps only one, chosen by client id. If the private
+        // room's text lost that race, append it so those notes aren't dropped.
+        const sameItem = (a, b) => a && b && a._item && b._item &&
+          a._item.id.client === b._item.id.client && a._item.id.clock === b._item.id.clock;
         this.doc.transact(() => {
-          legacyPages.forEach((legacyText, pageId) => {
-            const oldText = legacyText ? legacyText.toString() : '';
+          oldDoc.getMap('notes_pages').forEach((oldText, pageId) => {
+            const text = oldText ? oldText.toString() : '';
             const current = this.yNotesPages.get(pageId);
-            if (oldText && current && current.toString() === '') current.insert(0, oldText);
+            if (!text || !current || sameItem(oldText, current)) return;
+            const existing = current.toString();
+            if (existing.includes(text)) return;
+            current.insert(existing.length, existing ? `\n\n${text}` : text);
           });
         }, 'migration');
-        legacy.destroy();
+        old.destroy();
         finish();
       });
-      setTimeout(finish, 3000); // never block a fresh install for long
+      setTimeout(finish, 3000); // never block startup for long
     } catch (e) {
-      console.warn('[SyncEngine] Legacy room migration skipped:', e);
+      console.warn('[SyncEngine] Private room merge skipped:', e);
     }
   }
 
@@ -547,7 +576,7 @@ class SyncEngine {
 
     if (!this.client || !this.isConnected) return;
     try {
-      this.securePublish(`${this.topicPrefix}/awareness`, payload, { qos: 0 });
+      this.securePublish(`${this.sharedPrefix}/awareness`, payload, { qos: 0 });
     } catch (e) {}
   }
 
@@ -556,7 +585,7 @@ class SyncEngine {
   // ==========================================
 
   connectBroker() {
-    if (!this.roomKey) {
+    if (!this.roomKey || !this.sharedKey) {
       this.roomReady.then(() => this.connectBroker()).catch((e) => {
         console.warn('[SyncEngine] Room encryption unavailable; staying offline:', e);
         if (this.onStatusUpdate) this.onStatusUpdate({ status: 'offline', broker: 'encryption unavailable' });
@@ -601,11 +630,11 @@ class SyncEngine {
           });
         }
 
-        // Subscribe to workspace topics
+        // Shared notepad topics first, then this private room's media/P2P topics
         const topics = [
-          `${this.topicPrefix}/yjs/state`,
-          `${this.topicPrefix}/yjs/update`,
-          `${this.topicPrefix}/awareness`,
+          `${this.sharedPrefix}/yjs/state`,
+          `${this.sharedPrefix}/yjs/update`,
+          `${this.sharedPrefix}/awareness`,
           `${this.topicPrefix}/attachments/manifest`,
           `${this.topicPrefix}/attachments/req/${this.deviceId}`,
           `${this.topicPrefix}/attachments/req/any`,
@@ -626,9 +655,9 @@ class SyncEngine {
       });
 
       this.client.on('message', (topic, payload) => {
-        // Decrypt in arrival order; anything that isn't sealed with this room's key is dropped.
+        // Decrypt in arrival order; anything not sealed with the channel's key is dropped.
         this._rxChain = this._rxChain
-          .then(() => this.decryptPayload(payload))
+          .then(() => this.decryptPayload(payload, this.keyForTopic(topic)))
           .then((plain) => this.handleIncomingMqttMessage(topic, plain))
           .catch(() => {});
       });
@@ -683,7 +712,7 @@ class SyncEngine {
       const msg = JSON.parse(payloadBuffer.toString());
       if (msg.senderId === this.deviceId) return; // Ignore own messages
 
-      if (topic === `${this.topicPrefix}/yjs/state` || topic === `${this.topicPrefix}/yjs/update`) {
+      if (topic === `${this.sharedPrefix}/yjs/state` || topic === `${this.sharedPrefix}/yjs/update`) {
         if (msg.data) {
           const update = this.base64ToUint8(msg.data);
           window.Y.applyUpdate(this.doc, update, 'remote');
@@ -696,7 +725,7 @@ class SyncEngine {
             });
           }
         }
-      } else if (topic === `${this.topicPrefix}/awareness`) {
+      } else if (topic === `${this.sharedPrefix}/awareness`) {
         if (msg.data) {
           const update = this.base64ToUint8(msg.data);
           window.awarenessProtocol.applyAwarenessUpdate(this.awareness, update, 'remote');
@@ -730,7 +759,7 @@ class SyncEngine {
       timestamp: Date.now()
     });
     try {
-      this.securePublish(`${this.topicPrefix}/yjs/update`, payload, { qos: 1 });
+      this.securePublish(`${this.sharedPrefix}/yjs/update`, payload, { qos: 1 });
     } catch (e) {}
 
     if (this.broadcastChannel) {
@@ -755,7 +784,7 @@ class SyncEngine {
       timestamp: Date.now()
     });
     try {
-      this.securePublish(`${this.topicPrefix}/yjs/state`, payload, { retain: true, qos: 1 });
+      this.securePublish(`${this.sharedPrefix}/yjs/state`, payload, { retain: true, qos: 1 });
     } catch (e) {}
   }
 

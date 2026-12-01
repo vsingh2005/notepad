@@ -9,11 +9,13 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
 ## Key Highlights
 
 - **Universal Real-Time Cross-Device Sync**: Connects phones, tablets, laptops, and desktop computers simultaneously. Keystrokes and links update in real time.
-- **Private by Default, End-to-End Encrypted**:
-  - Each device starts in its own private notepad. Its ID lives in the link (`#room=...`) and never reaches a server.
-  - Everything sent through the public MQTT relay is encrypted with AES-GCM using a key derived from that ID, so the relay only ever sees ciphertext.
-  - Use **Connect a device** to open the same notepad on your phone or laptop. Anyone with the link can read and edit it.
-  - Notes stay on each device (IndexedDB) and are re-shared encrypted, so they're still there after every device goes offline.
+- **One Shared Notepad and Link List**:
+  - Every device that opens the site sees the same notes and links. There is no sign-in, so this includes anyone else who visits.
+  - Notes stay on each device (IndexedDB) and are re-shared through the MQTT relay, so they're still there after every device goes offline.
+  - Use passkey-protected pages for anything private: they're encrypted with your passkey before they leave the device.
+- **Private Media Pairing**:
+  - Photos, videos, and files move only between devices you pair with **Connect a device** (QR code or link).
+  - The pairing ID lives in the link (`#room=...`), never reaches a server, and is the key that encrypts media transfers and P2P signaling.
 - **Optimized for Pasting Links**:
   - Paste links one by one using <kbd>Cmd+V</kbd> or <kbd>Ctrl+V</kbd> anywhere on the sheet.
   - Automatically fetches domain badges and clean favicons.
@@ -66,8 +68,7 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
 
 ## Live Universal Workflow
 
-1. Open `https://vsingh2005.github.io/notepad/` on one device. You get a private notepad.
-2. Tap **Connect a device** and scan the QR code (or open the link) on your other device.
-3. Type notes or paste links on either one; they appear on both in real time.
+1. Open `https://vsingh2005.github.io/notepad/` on any devices. They all share the same notes and links in real time.
+2. To share photos, videos, or files, tap **Connect a device** on one and scan the QR code (or open the link) on the other.
 
-Upgrading from an older version? Your existing notes are moved into your new private notepad automatically the first time you open it on that device.
+Upgrading from 2.8/2.9? Notes and links from that version's per-device notepad are merged into the shared one automatically the first time you open the site on that device.

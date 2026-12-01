@@ -3367,9 +3367,6 @@
       });
     }
 
-    if (window.syncEngine && window.syncEngine.isNewPrivateRoom) {
-      setTimeout(() => showToast('This notepad is private to you. Use "Connect a device" (the share icon) to open it on your other devices.'), 1200);
-    }
     btnCloseModal.addEventListener('click', closeShareModal);
     shareModal.addEventListener('click', (e) => {
       if (e.target === shareModal) closeShareModal();
