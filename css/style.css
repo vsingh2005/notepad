@@ -5300,3 +5300,52 @@ body.view-split .paper-sheet {
   border-color: var(--primary);
   color: #fff;
 }
+
+/* ==========================================================================
+   Phones: give content the width, one line per header, buttons that fit
+   ========================================================================== */
+@media (max-width: 600px) {
+  /* Less nested padding: the sheet already has its own border */
+  .paper-sheet > .link-list-view,
+  #attachments-view { padding: 16px 14px !important; gap: 12px; }
+
+  /* Media header: title + count on one line; the quality badge repeats the banner */
+  .attachments-view .link-list-title { flex-wrap: nowrap; white-space: nowrap; }
+  .attachments-view .attachments-quality-badge { display: none; }
+
+  /* Search gets its own full row */
+  .link-search-row .search-input-wrap { flex: 1 1 100%; min-width: 0; }
+
+  /* Media actions: Add on its own row, the two bulk actions share the next */
+  .attachments-view .link-list-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    width: 100%;
+  }
+  .attachments-view .link-list-actions .btn {
+    justify-content: center;
+    min-width: 0;
+    white-space: nowrap;
+    padding: 10px 8px;
+  }
+  .attachments-view #btn-upload-attachments { grid-column: 1 / -1; }
+
+  /* Pairing banner: compact, no decorative icon */
+  #p2p-info-banner { padding: 10px 12px; gap: 6px; margin-bottom: 4px; }
+  #p2p-info-banner .p2p-info-icon { display: none; }
+  #p2p-info-banner .p2p-info-title { font-size: 13px; }
+  #p2p-info-banner .p2p-info-desc { font-size: 12px; line-height: 1.45; }
+
+  /* Empty states: smaller and tighter */
+  .empty-links-placeholder { padding: 20px 8px; gap: 10px; }
+  .empty-links-placeholder .empty-title { font-size: 16px; }
+  .empty-links-placeholder .empty-subtitle { font-size: 13px; line-height: 1.5; }
+
+  /* Paste bar hint is keyboard-oriented; on phones it just wraps under the bar */
+  #link-list-view > .quick-paste-container .quick-paste-hint { display: none; }
+  #link-list-view > .quick-paste-container { margin-bottom: 6px; }
+}
+
+/* Never split a key combo like "Cmd/Ctrl + V" across lines */
+.kbd-shortcut { white-space: nowrap; }

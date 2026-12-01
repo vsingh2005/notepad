@@ -3559,12 +3559,7 @@
 
     try { localStorage.setItem('ringo_view_mode', mode); } catch (e) {}
 
-    if (mode === 'attachments') {
-      const peerCount = (window.syncEngine && window.syncEngine.getOnlinePeerCount) ? window.syncEngine.getOnlinePeerCount() : 1;
-      if (peerCount < 2) {
-        showToast('⚡ Note: At least 2 devices must have the site open to the Attachments section to transfer files.');
-      }
-    }
+    // (The Media view's own banner explains pairing, so no toast on switching to it.)
 
     if (mode === 'notepad' || mode === 'split') {
       requestAnimationFrame(() => {
