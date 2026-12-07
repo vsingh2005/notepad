@@ -656,6 +656,8 @@ class SyncEngine {
             // Send initial awareness
             this.broadcastAwareness();
             this.startPairedPresence();
+            // Push everything this device holds, including links added while offline
+            this.scheduleReseed();
             // Automatically request any missing attachment binaries from online peers
             setTimeout(() => this.requestMissingAttachments(), 600);
           }
@@ -782,6 +784,32 @@ class SyncEngine {
     this.fullDocRetainTimer = setTimeout(() => {
       this.publishFullDocRetained();
     }, 1200);
+  }
+
+  // The relay is the only place an offline device can catch up from, but public
+  // brokers drop retained messages and edits made while disconnected were never
+  // sent. So on every (re)connect, and every few minutes after, each device sends
+  // its whole document. Yjs merges these, so links stay until someone deletes them.
+  scheduleReseed() {
+    clearTimeout(this.reseedTimer);
+    const localReady = this.indexeddbProvider ? this.indexeddbProvider.whenSynced : Promise.resolve();
+    // Wait for local storage and the broker's retained copy so the copy we send is
+    // the merged superset, never an empty doc that would replace a fuller one.
+    Promise.resolve(localReady).catch(() => {}).then(() => {
+      this.reseedTimer = setTimeout(() => this.reseedNow(), 2500);
+    });
+    if (!this.reseedInterval) {
+      this.reseedInterval = setInterval(() => this.reseedNow(), 5 * 60 * 1000);
+    }
+  }
+
+  reseedNow() {
+    if (!this.client || !this.isConnected) return;
+    if (this.yLinks.length === 0 && this.yNotesPages.size === 0 && this.yEncryptedPages.size === 0) return;
+    const full = window.Y.encodeStateAsUpdate(this.doc);
+    const payload = JSON.stringify({ senderId: this.deviceId, data: this.uint8ToBase64(full), timestamp: Date.now() });
+    this.securePublish(`${this.sharedPrefix}/yjs/update`, payload, { qos: 1 });
+    this.publishFullDocRetained();
   }
 
   publishFullDocRetained() {
