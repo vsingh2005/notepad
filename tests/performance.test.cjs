@@ -135,3 +135,19 @@ test('scroll pauses decorative frames until interaction stops without changing t
   Array.from(timers.values()).at(-1)();
   assert.equal(resumed, 1, 'turning ambience off during scrolling must keep it off');
 });
+
+test('links saved on this device show even when storage loads before the UI is ready', async () => {
+  const {engine} = syncHarness();
+  engine.yLinks = engine.doc.getArray('links');
+  engine.yPagesMeta = engine.doc.getArray('notes_pages_meta');
+  engine.yNotesPages = engine.doc.getMap('notes_pages');
+  engine.yEncryptedPages = engine.doc.getMap('notes_pages_enc');
+  engine.yLinks.push([{id: 'a', url: 'https://example.com/'}]);
+  // Storage has already finished: its 'synced' event is in the past
+  engine.indexeddbProvider = {on() {}, whenSynced: Promise.resolve()};
+  let shown = null;
+  engine.onLinksUpdate = links => { shown = links.length; };
+  engine.setupYjsObservers();
+  await engine.indexeddbProvider.whenSynced;
+  assert.equal(shown, 1);
+});

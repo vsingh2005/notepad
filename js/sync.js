@@ -431,9 +431,12 @@ class SyncEngine {
       }
     });
 
-    // When IndexedDB finishes loading local state, ensure default page and notify UI
+    // When IndexedDB finishes loading local state, ensure default page and notify UI.
+    // Loading starts before the UI is ready, so it may already be done: the whenSynced
+    // promise still fires then, while the one-time 'synced' event would be missed and
+    // saved links would stay hidden until the next change.
     if (this.indexeddbProvider) {
-      this.indexeddbProvider.on('synced', () => {
+      this.indexeddbProvider.whenSynced.then(() => {
         this.ensureDefaultPage();
         this.notifyLinksUpdate();
         this.notifyPagesMetaUpdate();
