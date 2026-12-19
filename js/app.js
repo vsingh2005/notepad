@@ -942,6 +942,28 @@
     return /(https?:\/\/[^\s]+)/i.test(trimmed) || (trimmed.includes('.') && trimmed.length > 3 && !trimmed.includes(' '));
   }
 
+  // Links inside any text, without the punctuation that follows them in a sentence
+  function extractUrls(text) {
+    return ((text || '').match(/(?:https?:\/\/|\bwww\.)[^\s<>"]+/gi) || []).map((url) => {
+      let clean = url.replace(/[.,;:!?'\]}]+$/, '');
+      while (clean.endsWith(')') && clean.split(')').length > clean.split('(').length) {
+        clean = clean.slice(0, -1).replace(/[.,;:!?'\]}]+$/, '');
+      }
+      return clean;
+    });
+  }
+
+  // This site's own #room= links hold the key to someone's private media
+  function isPairingLink(url) {
+    try {
+      const parsed = new URL(url);
+      return parsed.host === window.location.host && parsed.pathname === window.location.pathname &&
+        /[#?&]room=/.test(parsed.search + parsed.hash);
+    } catch (e) {
+      return false;
+    }
+  }
+
   function extractTags(text) {
     if (!text) return [];
     const matches = text.match(/#([a-zA-Z0-9_\-]+)/g);
@@ -2613,13 +2635,28 @@
         }
       }
 
-      const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-      if (activeTag === 'textarea' || (activeTag === 'input' && document.activeElement !== quickPasteInput)) {
+      const clipboard = e.clipboardData || window.clipboardData;
+      if (!clipboard) return;
+      // Some phone apps copy a link only as a URL, with no plain text
+      const pastedText = clipboard.getData('text') || clipboard.getData('text/uri-list');
+      if (!pastedText) return;
+
+      const field = document.activeElement;
+      const isOtherField = field && field !== quickPasteInput &&
+        (['input', 'textarea'].includes(field.tagName.toLowerCase()) || field.isContentEditable);
+      if (isOtherField) {
+        // The text still lands in the field; any links in it also join the shared list.
+        // Dialogs, passwords and passkey-protected pages stay private.
+        if (field.type === 'password' || field.closest('.modal-overlay, .connection-popover')) return;
+        if (field === paperTextarea) {
+          const page = window.syncEngine.getPagesMeta().find(p => p && p.id === activeNotePageId);
+          if (page && page.isLocked) return;
+        }
+        if (extractUrls(pastedText).length > 0) processPastedText(pastedText, true);
         return;
       }
 
-      const pastedText = (e.clipboardData || window.clipboardData).getData('text');
-      if (pastedText && isLikelyUrl(pastedText)) {
+      if (extractUrls(pastedText).length > 0 || isLikelyUrl(pastedText)) {
         e.preventDefault();
         processPastedText(pastedText);
       }
@@ -3459,24 +3496,24 @@
     quickPasteInput.focus();
   }
 
-  function processPastedText(text) {
+  // linksOnly: the text was pasted into another field, so take just the links from it
+  function processPastedText(text, linksOnly = false) {
     if (isReadOnlyMode) return;
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     let addedCount = 0;
 
     lines.forEach(line => {
-      const urlRegex = /(https?:\/\/[^\s]+)/gi;
-      const matches = line.match(urlRegex);
+      const matches = extractUrls(line);
 
-      if (matches && matches.length > 0) {
+      if (matches.length > 0) {
         matches.forEach(rawUrl => {
-          const note = line.replace(rawUrl, '').trim();
-          addVerifiedLink(rawUrl, note);
-          addedCount++;
+          const note = linksOnly ? '' : line.replace(rawUrl, '').trim();
+          if (addVerifiedLink(rawUrl, note)) addedCount++;
         });
+      } else if (linksOnly) {
+        return;
       } else if (isLikelyUrl(line)) {
-        addVerifiedLink(line, '');
-        addedCount++;
+        if (addVerifiedLink(line, '')) addedCount++;
       } else {
         // Line is pure text - offer feedback rather than creating broken link
         showToast('Pasted text was not a link (use Notepad for notes)');
@@ -3484,9 +3521,9 @@
     });
 
     if (addedCount === 1) {
-      showToast('Link added');
+      showToast('Link added for everyone');
     } else if (addedCount > 1) {
-      showToast(`${addedCount} clean links added & synced`);
+      showToast(`${addedCount} links added for everyone`);
     }
   }
 
@@ -3494,7 +3531,11 @@
     const cleaned = cleanAndSanitizeUrl(rawUrl);
     if (!cleaned) {
       showToast('Invalid or unsafe link rejected');
-      return;
+      return false;
+    }
+    if (isPairingLink(cleaned.url)) {
+      showToast("That's a private device link, so it wasn't shared");
+      return false;
     }
 
     // Duplicate detection
@@ -3502,7 +3543,7 @@
     if (existing) {
       showToast('Link already in list (highlighted)');
       highlightExistingLinkCard(existing.id);
-      return;
+      return false;
     }
 
     const curUser = (window.AuthIdentity && window.AuthIdentity.currentUser) || null;
@@ -3532,6 +3573,7 @@
     };
 
     window.syncEngine.addLink(linkItem);
+    return true;
   }
 
   function highlightExistingLinkCard(id) {

@@ -17,7 +17,7 @@ Ringo's Notepad syncs automatically in real time across any browser and device: 
   - Photos, videos, and files move only between devices you pair with **Connect a device** (QR code or link).
   - The pairing ID lives in the link (`#room=...`), never reaches a server, and is the key that encrypts media transfers and P2P signaling.
 - **Optimized for Pasting Links**:
-  - Paste links one by one using <kbd>Cmd+V</kbd> or <kbd>Ctrl+V</kbd> anywhere on the sheet.
+  - Paste links one by one using <kbd>Cmd+V</kbd> or <kbd>Ctrl+V</kbd> anywhere on the page, including in your notes. Links in protected pages and dialogs stay private.
   - Automatically fetches domain badges and clean favicons.
   - **1-Click Open**: Launch links in a new tab on any device.
   - **1-Click Copy**: Copy URLs back to clipboard with instant feedback.

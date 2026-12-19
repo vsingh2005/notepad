@@ -44,6 +44,10 @@ class SyncEngine {
       'wss://broker.hivemq.com:8884/mqtt'
     ];
     this.client = null;
+    // The relays don't talk to each other, and some networks block one of them. The
+    // shared notepad therefore uses both: `client` (shared + private channels) on one
+    // relay and `mirror` (shared channel only) on the other.
+    this.mirror = null;
     this.isConnected = false;
     this.connectionConsecutiveErrors = 0;
     this.lastSyncedAt = null;
@@ -192,13 +196,19 @@ class SyncEngine {
       room = SyncEngine.generateRoomId();
       this.isNewPrivateRoom = true;
     }
-    try { localStorage.setItem('ringo_private_room', room); } catch (e) {}
+    let saved = false;
+    try {
+      localStorage.setItem('ringo_private_room', room);
+      saved = localStorage.getItem('ringo_private_room') === room;
+    } catch (e) {}
 
-    // Keep the room in the address bar (fragment only) so the link is always shareable
+    // Keep the room out of the address bar: it's the key to this device's media, and
+    // people copy the address to share the site. "Connect a device" has the pairing link.
+    // Only if the browser can't store it does it stay in the fragment, to survive a reload.
     try {
       params.delete('room');
       const query = params.toString();
-      const url = window.location.pathname + (query ? `?${query}` : '') + `#room=${room}`;
+      const url = window.location.pathname + (query ? `?${query}` : '') + (saved ? '' : `#room=${room}`);
       if (url !== window.location.pathname + window.location.search + window.location.hash) {
         history.replaceState(null, '', url);
       }
@@ -274,11 +284,23 @@ class SyncEngine {
   securePublish(topic, payload, options) {
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
     this._txChain = this._txChain.then(async () => {
-      if (!this.client || !this.roomKey || !this.sharedKey) return;
+      if (!this.roomKey || !this.sharedKey) return;
+      const isShared = topic.startsWith(`${this.sharedPrefix}/`);
+      const targets = isShared ? this.sharedClients() : [this.client].filter(Boolean);
+      if (targets.length === 0) return;
       const sealed = await this.encryptPayload(text, this.keyForTopic(topic));
-      this.client.publish(topic, sealed, options);
+      targets.forEach((client) => {
+        // Don't replace a relay's saved copy before we've had time to merge it in
+        if (isShared && options && options.retain && !client._ringoSeeded) return;
+        client.publish(topic, sealed, options);
+      });
     }).catch((e) => console.warn('[SyncEngine] Encrypt/publish error:', e));
     return this._txChain;
+  }
+
+  // Relays the shared notepad can currently be sent through
+  sharedClients() {
+    return [this.client, this.mirror].filter((client) => client && client.connected);
   }
 
   // One-time move of notes and links from this device's private room (where the
@@ -580,7 +602,7 @@ class SyncEngine {
       } catch (e) {}
     }
 
-    if (!this.client || !this.isConnected) return;
+    if (this.sharedClients().length === 0) return;
     try {
       this.securePublish(`${this.sharedPrefix}/awareness`, payload, { qos: 0 });
     } catch (e) {}
@@ -603,9 +625,8 @@ class SyncEngine {
       return;
     }
 
-    if (this.onStatusUpdate) {
-      this.onStatusUpdate({ status: 'connecting', broker: this.getCurrentBrokerHost() });
-    }
+    this.emitStatus('connecting');
+    this.connectMirror();
 
     const brokerUrl = this.brokers[this.currentBrokerIndex % this.brokers.length];
     const clientId = `ringo_${this.deviceId}_${Math.random().toString(16).substring(2, 8)}`;
@@ -623,7 +644,9 @@ class SyncEngine {
         keepalive: 30
       });
 
-      this.client.on('connect', () => {
+      const client = this.client;
+      client.on('connect', () => {
+        client._ringoSeeded = false;
         this.isConnected = true;
         this.connectionConsecutiveErrors = 0;
         this.lastSyncedAt = Date.now();
@@ -657,7 +680,7 @@ class SyncEngine {
             this.broadcastAwareness();
             this.startPairedPresence();
             // Push everything this device holds, including links added while offline
-            this.scheduleReseed();
+            this.scheduleReseed(client);
             // Automatically request any missing attachment binaries from online peers
             setTimeout(() => this.requestMissingAttachments(), 600);
           }
@@ -682,20 +705,65 @@ class SyncEngine {
 
       this.client.on('offline', () => {
         this.isConnected = false;
-        if (this.onStatusUpdate) {
-          this.onStatusUpdate({ status: 'offline', broker: this.getCurrentBrokerHost() });
-        }
+        this.emitStatus('offline');
       });
 
       this.client.on('reconnect', () => {
-        if (this.onStatusUpdate) {
-          this.onStatusUpdate({ status: 'connecting', broker: this.getCurrentBrokerHost() });
-        }
+        this.emitStatus('connecting');
       });
     } catch (err) {
       console.warn('[SyncEngine] Connect exception:', err);
       this.tryNextBroker();
     }
+  }
+
+  connectMirror() {
+    if (this.mirror) {
+      try { this.mirror.end(true); } catch (e) {}
+      this.mirror = null;
+    }
+    if (this.brokers.length < 2) return;
+    const url = this.brokers[(this.currentBrokerIndex + 1) % this.brokers.length];
+    try {
+      const mirror = window.mqtt.connect(url, {
+        clientId: `ringo_m_${this.deviceId}_${Math.random().toString(16).substring(2, 8)}`,
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 8000,
+        keepalive: 30
+      });
+      this.mirror = mirror;
+      mirror.on('connect', () => {
+        mirror._ringoSeeded = false;
+        const topics = ['yjs/state', 'yjs/update', 'awareness'].map((t) => `${this.sharedPrefix}/${t}`);
+        mirror.subscribe(topics, { qos: 1 }, (err) => {
+          if (err) return;
+          if (!this.isConnected) this.emitStatus('connecting'); // reports the mirror as connected
+          this.broadcastAwareness();
+          this.scheduleReseed(mirror);
+        });
+      });
+      mirror.on('message', (topic, payload) => {
+        this._rxChain = this._rxChain
+          .then(() => this.decryptPayload(payload, this.sharedKey))
+          .then((plain) => this.handleIncomingMqttMessage(topic, plain))
+          .catch(() => {});
+      });
+      mirror.on('offline', () => { if (!this.isConnected) this.emitStatus('offline'); });
+      mirror.on('error', () => {}); // retries on its own; the main relay reports status
+    } catch (e) {
+      console.warn('[SyncEngine] Second relay unavailable:', e);
+    }
+  }
+
+  // Report status, counting the notepad as connected while either relay is up
+  emitStatus(status) {
+    if (!this.onStatusUpdate) return;
+    if (status !== 'connected' && this.mirror && this.mirror.connected) {
+      this.onStatusUpdate({ status: 'connected', broker: this.mirror.options.hostname, lastSyncedAt: this.lastSyncedAt });
+      return;
+    }
+    this.onStatusUpdate({ status, broker: this.getCurrentBrokerHost() });
   }
 
   getCurrentBrokerHost() {
@@ -763,8 +831,12 @@ class SyncEngine {
   // ==========================================
 
   publishYjsUpdate(updateUint8) {
-    if (!this.client || !this.isConnected) return;
     const b64 = this.uint8ToBase64(updateUint8);
+    // Other tabs on this device get the update even while offline
+    if (this.broadcastChannel) {
+      this.broadcastChannel.postMessage({ type: 'YJS_UPDATE', data: b64 });
+    }
+    if (this.sharedClients().length === 0) return;
     const payload = JSON.stringify({
       senderId: this.deviceId,
       data: b64,
@@ -773,10 +845,6 @@ class SyncEngine {
     try {
       this.securePublish(`${this.sharedPrefix}/yjs/update`, payload, { qos: 1 });
     } catch (e) {}
-
-    if (this.broadcastChannel) {
-      this.broadcastChannel.postMessage({ type: 'YJS_UPDATE', data: b64 });
-    }
   }
 
   scheduleDebouncedFullDocRetain() {
@@ -790,13 +858,16 @@ class SyncEngine {
   // brokers drop retained messages and edits made while disconnected were never
   // sent. So on every (re)connect, and every few minutes after, each device sends
   // its whole document. Yjs merges these, so links stay until someone deletes them.
-  scheduleReseed() {
-    clearTimeout(this.reseedTimer);
+  scheduleReseed(client) {
+    clearTimeout(client._ringoSeedTimer);
     const localReady = this.indexeddbProvider ? this.indexeddbProvider.whenSynced : Promise.resolve();
     // Wait for local storage and the broker's retained copy so the copy we send is
     // the merged superset, never an empty doc that would replace a fuller one.
     Promise.resolve(localReady).catch(() => {}).then(() => {
-      this.reseedTimer = setTimeout(() => this.reseedNow(), 2500);
+      client._ringoSeedTimer = setTimeout(() => {
+        client._ringoSeeded = true;
+        this.reseedNow();
+      }, 2500);
     });
     if (!this.reseedInterval) {
       this.reseedInterval = setInterval(() => this.reseedNow(), 5 * 60 * 1000);
@@ -804,7 +875,7 @@ class SyncEngine {
   }
 
   reseedNow() {
-    if (!this.client || !this.isConnected) return;
+    if (this.sharedClients().length === 0) return;
     if (this.yLinks.length === 0 && this.yNotesPages.size === 0 && this.yEncryptedPages.size === 0) return;
     const full = window.Y.encodeStateAsUpdate(this.doc);
     const payload = JSON.stringify({ senderId: this.deviceId, data: this.uint8ToBase64(full), timestamp: Date.now() });
@@ -813,7 +884,7 @@ class SyncEngine {
   }
 
   publishFullDocRetained() {
-    if (!this.client || !this.isConnected) return;
+    if (this.sharedClients().length === 0) return;
     const fullStateUpdate = window.Y.encodeStateAsUpdate(this.doc);
     const b64 = this.uint8ToBase64(fullStateUpdate);
     const payload = JSON.stringify({
@@ -1072,6 +1143,8 @@ class SyncEngine {
     this.doc.transact(() => {
       this.yLinks.insert(0, [item]);
     });
+    // Save to the relays right away: phones often close the page straight after pasting
+    this.publishFullDocRetained();
   }
 
   updateLink(linkId, updates) {
